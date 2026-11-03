@@ -1,0 +1,375 @@
+
+using System.Collections.Generic;
+using System.Text;
+using UnityEngine;
+#if ENABLE_INPUT_SYSTEM
+using UnityEngine.InputSystem;
+using UnityEngine.InputSystem.Controls;
+#endif
+#if UNITY_6000_0_OR_NEWER
+using PhysMat = UnityEngine.PhysicsMaterial;
+using PhysCombine = UnityEngine.PhysicsMaterialCombine;
+#else
+using PhysMat = UnityEngine.PhysicMaterial;
+using PhysCombine = UnityEngine.PhysicMaterialCombine;
+#endif
+
+// À placer sur l'objet RACINE du Limo.
+// Commandes : Z / S = avancer / reculer, Q / D = braquer à gauche / à droite (flèches aussi).
+public class LimoDriveController : MonoBehaviour
+{
+    [Header("Géométrie")]
+    public bool  autoWheelRadius = true;
+    public float wheelRadius = 0.045f;
+    public float trackWidth  = 0.172f;   // utilisé seulement en mode skid-steer (fallback)
+
+    [Header("Vitesses / braquage max")]
+    public float maxLinearSpeed  = 1.0f;   // m/s
+    public float maxAngularSpeed = 2.0f;   // rad/s, utilisé seulement en mode skid-steer
+    public float maxSteerAngleDeg = 30f;   // braquage max des roues avant en mode Ackermann
+
+    [Header("Moteurs des roues motrices")]
+    public float driveDamping    = 200f;
+    public float driveForceLimit = 1000f;
+
+    [Header("Moteurs de direction (roues avant, mode Ackermann)")]
+    public float steerStiffness  = 8000f;
+    public float steerDamping    = 400f;
+    public float steerForceLimit = 500f;
+
+    [Header("Adhérence")]
+    public bool     applyWheelFriction = true;
+    public float    wheelFriction = 2f;
+    public Collider ground;
+
+    [Header("Skid-steer (fallback, utilisé UNIQUEMENT si aucun joint de direction n'est détecté)")]
+    public bool  turnAssist = true;
+    [Range(1f, 30f)] public float turnAssistStrength = 12f;
+    public bool  invertTurnAssist = false;
+
+    [Header("Corrections de sens (si le robot part de travers)")]
+    public bool flipForward;
+    public bool invertLeft;
+    public bool invertRight;
+    public bool invertSteer;             // coche si Q/D braquent à l'envers
+
+    [Header("Commande")]
+    public bool  useKeyboard = true;
+    public float cmdLinear;              // si useKeyboard = false (m/s)
+    public float cmdAngular;             // si useKeyboard = false (rad/s en skid-steer, -1..1 en Ackermann)
+
+    [Header("Debug")]
+    public bool showDebugOverlay = true;
+    public bool autoTestForward  = false;
+    public bool autoTestTurn     = false;
+
+    class DriveWheel { public ArticulationBody body; public bool left; public float sign; public float target; public float height = float.NaN; public Collider[] cols; }
+    class SteerHinge { public ArticulationBody body; public bool left; public float sign; public float target; }
+
+    readonly List<DriveWheel> driveWheels = new List<DriveWheel>();
+    readonly List<SteerHinge> steerHinges = new List<SteerHinge>();
+    readonly List<Collider> chassisCols = new List<Collider>();
+    ArticulationBody rootBody;
+    bool ackermannMode;
+    Vector3 lastPos, lastFwd;
+    float curV, curW, fwdSpeed, yawRate, chassisClear = float.NaN;
+
+    void Start()
+    {
+        foreach (var mb in GetComponentsInChildren<MonoBehaviour>())
+        {
+            if (mb == null || mb == this) continue;
+            string tn = mb.GetType().Name;
+            if (tn == "Controller" || tn == "FKRobot") mb.enabled = false;
+        }
+
+        foreach (var ab in GetComponentsInChildren<ArticulationBody>())
+        {
+            ab.sleepThreshold = 0f;
+            ab.maxAngularVelocity = 100f;
+            ab.solverIterations = 30;
+            ab.solverVelocityIterations = 10;
+            if (ab.isRoot) rootBody = ab;
+        }
+        if (rootBody == null) Debug.LogError("[Limo] Aucun ArticulationBody racine trouvé !");
+        else
+        {
+            if (rootBody.immovable) { rootBody.immovable = false; Debug.Log("[Limo] 'Immovable' décoché."); }
+            lastPos = rootBody.transform.position;
+            lastFwd = rootBody.transform.forward;
+        }
+
+        // --- Classement des joints : direction (steer/hinge) d'abord, puis roulement (wheel) ---
+        var usedBodies = new HashSet<ArticulationBody>();
+        foreach (var ab in GetComponentsInChildren<ArticulationBody>())
+        {
+            if (ab.jointType != ArticulationJointType.RevoluteJoint) continue;
+            string n = ab.name.ToLower();
+            bool isSteer = n.Contains("steer") || n.Contains("hinge") || n.Contains("direction");
+            bool isWheel = n.Contains("wheel");
+
+            // Axe du joint dans le repère du monde (convention Unity : axe de torsion = X local de l'anchor)
+            Vector3 axis = ab.transform.rotation * ab.anchorRotation * Vector3.right;
+            float dotUp    = Vector3.Dot(axis, transform.up);      // ~1 si axe vertical (direction)
+            float dotRight = Vector3.Dot(axis, transform.right);   // ~1 si axe horizontal (roulement)
+
+            // Un joint "steer_wheel" contient les deux mots : on tranche par l'axe si les deux matchent,
+            // sinon un joint d'axe clairement vertical est une direction même sans mot-clé dans le nom.
+            if (isSteer && isWheel) isWheel = Mathf.Abs(dotUp) <= Mathf.Abs(dotRight);
+            if (!isSteer && !isWheel && Mathf.Abs(dotUp) > 0.7f) isSteer = true; // détection par axe seul
+
+            if (isSteer)
+            {
+                bool left;
+                if (n.Contains("left"))  left = true;
+                else if (n.Contains("right")) left = false;
+                else left = transform.InverseTransformPoint(ab.transform.position).x < 0f;
+
+                var d = ab.xDrive;
+                d.stiffness = steerStiffness; d.damping = steerDamping; d.forceLimit = steerForceLimit;
+                d.target = 0f;
+                ab.xDrive = d;
+
+                steerHinges.Add(new SteerHinge { body = ab, left = left, sign = Mathf.Sign(dotUp) });
+                usedBodies.Add(ab);
+                Debug.Log($"[Limo] Direction : {ab.name} ({(left ? "gauche" : "droite")}), axe vertical dot={dotUp:F2}");
+            }
+            else if (isWheel)
+            {
+                bool left;
+                if (n.Contains("left"))  left = true;
+                else if (n.Contains("right")) left = false;
+                else left = transform.InverseTransformPoint(ab.transform.position).x < 0f;
+
+                if (Mathf.Abs(dotRight) < 0.5f)
+                    Debug.LogWarning($"[Limo] Axe de {ab.name} inattendu (dot={dotRight:F2}), vérifie l'URDF.");
+
+                ab.twistLock = ArticulationDofLock.FreeMotion;
+                var d = ab.xDrive;
+                d.stiffness = 0f; d.damping = driveDamping; d.forceLimit = driveForceLimit; d.targetVelocity = 0f;
+                ab.xDrive = d;
+
+                driveWheels.Add(new DriveWheel { body = ab, cols = ab.GetComponentsInChildren<Collider>(),
+                                                  left = left, sign = Mathf.Sign(dotRight) });
+                usedBodies.Add(ab);
+                Debug.Log($"[Limo] Roue motrice : {ab.name} ({(left ? "gauche" : "droite")}), signe {Mathf.Sign(dotRight):F0}");
+            }
+        }
+
+        ackermannMode = steerHinges.Count > 0;
+        Debug.Log(ackermannMode
+            ? $"[Limo] Mode ACKERMANN : {steerHinges.Count} direction(s), {driveWheels.Count} roue(s) motrice(s)."
+            : $"[Limo] Mode SKID-STEER (aucune direction détectée) : {driveWheels.Count} roue(s) motrice(s).");
+
+        if (driveWheels.Count == 0)
+            Debug.LogError("[Limo] Aucune roue motrice trouvée : le nom des joints contient-il 'wheel' ?");
+
+        if (!ackermannMode)
+        {
+            int nLeft = 0, nRight = 0;
+            foreach (var w in driveWheels) { if (w.left) nLeft++; else nRight++; }
+            if (nLeft == 0 || nRight == 0)
+                Debug.LogError("[Limo] Toutes les roues sont classées du même côté ! Le virage skid-steer ne peut pas marcher.");
+        }
+
+        foreach (var c in GetComponentsInChildren<Collider>())
+        {
+            var ab = c.attachedArticulationBody;
+            if (ab != null && usedBodies.Contains(ab)) continue;
+            chassisCols.Add(c);
+        }
+
+        if (autoWheelRadius)
+        {
+            float sum = 0f; int cnt = 0;
+            foreach (var wh in driveWheels)
+            {
+                if (wh.cols.Length == 0) continue;
+                Bounds b = wh.cols[0].bounds;
+                for (int i = 1; i < wh.cols.Length; i++) b.Encapsulate(wh.cols[i].bounds);
+                float r = b.extents.y;
+                if (r > 0.01f && r < 0.5f) { sum += r; cnt++; }
+            }
+            if (cnt > 0) { wheelRadius = sum / cnt; Debug.Log($"[Limo] Rayon de roue mesuré : {wheelRadius:F4} m"); }
+        }
+
+        if (applyWheelFriction)
+        {
+            var mat = new PhysMat("LimoWheel")
+            {
+                staticFriction = wheelFriction,
+                dynamicFriction = wheelFriction,
+                frictionCombine = PhysCombine.Maximum
+            };
+            foreach (var wh in driveWheels) foreach (var c in wh.cols) c.sharedMaterial = mat;
+            if (ground != null) ground.sharedMaterial = mat;
+        }
+    }
+
+    void FixedUpdate()
+    {
+        float v, w;
+        if (autoTestTurn)      { v = 0f;   w = 1f; }
+        else if (autoTestForward) { v = 0.3f; w = 0f; }
+        else if (useKeyboard)
+        {
+            ReadKeyboard(out v, out w);   // v, w bruts entre -1 et 1
+            float rawW = w;
+            v *= maxLinearSpeed;
+            w = ackermannMode ? rawW : w * maxAngularSpeed; // en Ackermann, w reste -1..1 (fraction de braquage)
+        }
+        else { v = cmdLinear; w = cmdAngular; }
+        curV = v; curW = w;
+
+        if (rootBody != null && (Mathf.Abs(v) > 0.001f || Mathf.Abs(w) > 0.001f)) rootBody.WakeUp();
+        float g = flipForward ? -1f : 1f;
+
+        if (ackermannMode)
+        {
+            // --- Direction : angle de braquage cible sur les roues avant ---
+            float steerSign = invertSteer ? -1f : 1f;
+            foreach (var sh in steerHinges)
+            {
+                sh.target = sh.sign * steerSign * w * maxSteerAngleDeg;
+                var d = sh.body.xDrive;
+                d.target = sh.target;
+                sh.body.xDrive = d;
+            }
+            // --- Roulement : toutes les roues motrices à la même vitesse (le braquage fait le virage) ---
+            foreach (var wh in driveWheels)
+            {
+                float inv = wh.left ? (invertLeft ? -1f : 1f) : (invertRight ? -1f : 1f);
+                wh.target = wh.sign * inv * g * v / wheelRadius * Mathf.Rad2Deg;
+                var d = wh.body.xDrive;
+                d.targetVelocity = wh.target;
+                wh.body.xDrive = d;
+            }
+        }
+        else
+        {
+            // --- Fallback skid-steer (différentiel + turnAssist) ---
+            float vLeft  = v - w * trackWidth * 0.5f;
+            float vRight = v + w * trackWidth * 0.5f;
+            foreach (var wh in driveWheels)
+            {
+                float wheelSpeed = wh.left ? vLeft : vRight;
+                float inv = wh.left ? (invertLeft ? -1f : 1f) : (invertRight ? -1f : 1f);
+                wh.target = wh.sign * inv * g * wheelSpeed / wheelRadius * Mathf.Rad2Deg;
+                var d = wh.body.xDrive;
+                d.targetVelocity = wh.target;
+                wh.body.xDrive = d;
+            }
+            if (turnAssist && rootBody != null)
+            {
+                float sign = invertTurnAssist ? -1f : 1f;
+                Vector3 av = rootBody.angularVelocity;
+                av.y = Mathf.Lerp(av.y, sign * w, Time.fixedDeltaTime * turnAssistStrength);
+                rootBody.angularVelocity = av;
+            }
+        }
+
+        UpdateDiagnostics();
+    }
+
+    void UpdateDiagnostics()
+    {
+        if (rootBody == null) return;
+        Vector3 p = rootBody.transform.position, fwd = rootBody.transform.forward;
+        float dt = Time.fixedDeltaTime;
+        float instV = Vector3.Dot(p - lastPos, fwd) / dt;
+        float instW = -Vector3.SignedAngle(lastFwd, fwd, Vector3.up) / dt;
+        fwdSpeed = Mathf.Lerp(fwdSpeed, instV, 0.2f);
+        yawRate  = Mathf.Lerp(yawRate,  instW, 0.2f);
+        lastPos = p; lastFwd = fwd;
+
+        foreach (var wh in driveWheels)
+        {
+            if (wh.cols.Length == 0) continue;
+            Bounds b = wh.cols[0].bounds;
+            for (int i = 1; i < wh.cols.Length; i++) b.Encapsulate(wh.cols[i].bounds);
+            float gy = GroundY(b.center);
+            wh.height = float.IsNaN(gy) ? float.NaN : b.center.y - gy;
+        }
+
+        float minY = float.MaxValue;
+        foreach (var c in chassisCols) if (c != null && c.enabled) minY = Mathf.Min(minY, c.bounds.min.y);
+        float gnd = GroundY(transform.position + Vector3.up * 1f);
+        chassisClear = float.IsNaN(gnd) || minY == float.MaxValue ? float.NaN : minY - gnd;
+    }
+
+    float GroundY(Vector3 origin)
+    {
+        var hits = Physics.RaycastAll(origin, Vector3.down, 5f, ~0, QueryTriggerInteraction.Ignore);
+        float best = float.NaN, bestDist = float.MaxValue;
+        foreach (var h in hits)
+        {
+            if (h.collider.transform.IsChildOf(transform)) continue;
+            if (h.distance < bestDist) { bestDist = h.distance; best = h.point.y; }
+        }
+        return best;
+    }
+
+    void ReadKeyboard(out float v, out float w)
+    {
+        v = 0f; w = 0f;
+#if ENABLE_INPUT_SYSTEM
+        var k = Keyboard.current;
+        if (k == null) return;
+        if (Pressed(k, "z", k.wKey) || k.upArrowKey.isPressed)    v += 1f;
+        if (Pressed(k, "s", k.sKey) || k.downArrowKey.isPressed)  v -= 1f;
+        if (Pressed(k, "q", k.aKey) || k.leftArrowKey.isPressed)  w -= 1f;
+        if (Pressed(k, "d", k.dKey) || k.rightArrowKey.isPressed) w += 1f;
+#else
+        if (Input.GetKey(KeyCode.Z) || Input.GetKey(KeyCode.UpArrow))    v += 1f;
+        if (Input.GetKey(KeyCode.S) || Input.GetKey(KeyCode.DownArrow))  v -= 1f;
+        if (Input.GetKey(KeyCode.Q) || Input.GetKey(KeyCode.LeftArrow))  w -= 1f;
+        if (Input.GetKey(KeyCode.D) || Input.GetKey(KeyCode.RightArrow)) w += 1f;
+#endif
+    }
+
+#if ENABLE_INPUT_SYSTEM
+    static bool Pressed(Keyboard k, string letter, KeyControl physicalFallback)
+        => (k.FindKeyOnCurrentKeyboardLayout(letter) ?? physicalFallback).isPressed;
+#endif
+
+    void OnGUI()
+    {
+        if (!showDebugOverlay) return;
+        var sb = new StringBuilder();
+        sb.AppendLine($"Mode : {(ackermannMode ? "ACKERMANN (direction avant)" : "SKID-STEER (fallback)")}");
+        sb.AppendLine($"Commande : v={curV:F2} m/s   w={curW:F2}   (rayon roue {wheelRadius:F3} m)");
+        sb.AppendLine($"MESURE   : avance {fwdSpeed:F2} m/s   rotation {yawRate:F0} °/s");
+        sb.AppendLine($"Garde au sol du châssis : {(float.IsNaN(chassisClear) ? "?" : chassisClear.ToString("F3"))} m");
+
+        foreach (var sh in steerHinges)
+        {
+            float real = sh.body.jointPosition.dofCount > 0 ? sh.body.jointPosition[0] * Mathf.Rad2Deg : 0f;
+            sb.AppendLine($"{sh.body.name} [{(sh.left ? "G" : "D")}] cible {sh.target:F0}° | réel {real:F0}°");
+        }
+        foreach (var wh in driveWheels)
+        {
+            float real = wh.body.jointVelocity.dofCount > 0 ? wh.body.jointVelocity[0] * Mathf.Rad2Deg : 0f;
+            string h = float.IsNaN(wh.height) ? "?" : wh.height.ToString("F3");
+            sb.AppendLine($"{wh.body.name} [{(wh.left ? "G" : "D")}] cible {wh.target:F0} | réel {real:F0} °/s | hauteur {h}");
+        }
+
+        bool cmdW = Mathf.Abs(curW) > 0.05f;
+        if (!float.IsNaN(chassisClear) && chassisClear < 0.003f)
+            sb.AppendLine("!! Le châssis touche le sol.");
+        if (ackermannMode && cmdW && steerHinges.Count > 0)
+        {
+            float realAvg = 0f;
+            foreach (var sh in steerHinges) realAvg += sh.body.jointPosition.dofCount > 0 ? sh.body.jointPosition[0] * Mathf.Rad2Deg : 0f;
+            realAvg /= steerHinges.Count;
+            if (Mathf.Abs(realAvg) < 2f) sb.AppendLine("!! Q/D commandés mais les roues ne braquent pas : vérifie steerStiffness/steerForceLimit.");
+        }
+        if (ackermannMode && cmdW && Mathf.Sign(yawRate) != Mathf.Sign(curW) && Mathf.Abs(yawRate) > 5f)
+            sb.AppendLine("!! Ca braque à l'envers : coche invertSteer.");
+        if (cmdW && Mathf.Abs(curV) < 0.05f && ackermannMode)
+            sb.AppendLine("i Note : en Ackermann, le robot doit AVANCER pour que le braquage le fasse tourner (il ne pivote pas sur place).");
+
+        int lines = sb.ToString().Split('\n').Length;
+        GUI.Box(new Rect(10, 10, 680, 20 + 18 * lines), "Limo debug");
+        GUI.Label(new Rect(20, 30, 660, 18 * lines), sb.ToString());
+    }
+}
