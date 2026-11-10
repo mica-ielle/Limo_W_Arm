@@ -1,28 +1,25 @@
-
 using UnityEngine;
 using Unity.Robotics.ROSTCPConnector;
+using RosMessageTypes.Geometry;
 using RosMessageTypes.Nav;
 
-[DefaultExecutionOrder(-100)]
 public class RosLimoBidirectional : MonoBehaviour
 {
-    private const string OdomTopic = "/odom";
+    [Header("ROS 2")]
+    public string cmdVelTopic = "/cmd_vel";
+    public string odomTopic = "/odom";
 
-    [Header("Racine du LIMO dans Unity")]
-    [Tooltip("Objet racine du robot à déplacer. Par défaut : cet objet.")]
+    [Header("Commande Unity vers Gazebo")]
+    public bool unityControlsGazebo = true;
+    public float linearSpeed = 0.5f;       // m/s
+    public float angularSpeed = 1.0f;      // rad/s
+
+    [Header("Synchronisation Gazebo vers Unity")]
     public Transform limoRoot;
-
-    [Header("Conversion")]
-    [Tooltip("Échelle entre les mètres Gazebo et les unités Unity.")]
-    [Min(0.001f)]
     public float positionScale = 1f;
-
-    [Tooltip("Inverse le sens de rotation si nécessaire.")]
     public bool invertYaw = false;
-
-    [Header("Synchronisation")]
-    [Tooltip("Lisser les mouvements. Désactive pour suivre directement la pose.")]
     public bool smoothMotion = false;
+    public float smoothSpeed = 8f;
 
     [Min(0.1f)]
     public float positionLerpSpeed = 10f;
@@ -40,41 +37,76 @@ public class RosLimoBidirectional : MonoBehaviour
 
     private Vector3 initialUnityPosition;
     private Quaternion initialUnityRotation;
+    private Quaternion frameAlignment;
+
+    private bool receivedFirstOdom;
+    private bool hasOdom;
+
 
     private Vector3 initialGazeboPosition;
-    private float initialGazeboYaw;
 
     private Vector3 targetUnityPosition;
     private Quaternion targetUnityRotation;
 
-    private bool receivedFirstOdom;
     private bool hasPendingPose;
+
 
     private Vector3 latestGazeboPosition;
     private float latestGazeboYaw;
+    private float initialGazeboX;
+    private float initialGazeboY;
+    private float initialGazeboZ;
+    private float initialGazeboYaw;
+
+    private Vector3 targetPosition;
+    private Quaternion targetRotation;
+
     private float nextPrintTime;
 
-    // Alignement entre le repère initial de Gazebo et celui de Unity.
-    private Quaternion frameAlignment;
 
     void Start()
     {
         if (limoRoot == null)
             limoRoot = transform;
 
-        // Mémoriser l'emplacement existant du robot dans Unity.
         initialUnityPosition = limoRoot.position;
         initialUnityRotation = limoRoot.rotation;
 
-        targetUnityPosition = initialUnityPosition;
-        targetUnityRotation = initialUnityRotation;
-
         ros = ROSConnection.GetOrCreateInstance();
-        ros.Subscribe<OdometryMsg>(OdomTopic, ReceiveOdometry);
 
-        Debug.Log("[LIMO] Abonné à " + OdomTopic);
-        Debug.Log("[LIMO] La position initiale Unity sera conservée.");
-        Debug.Log("[LIMO] En attente de la première odométrie...");
+        ros.RegisterPublisher<TwistMsg>(cmdVelTopic);
+        ros.Subscribe<OdometryMsg>(odomTopic, ReceiveOdometry);
+
+        Debug.Log("[LIMO] Publisher actif : " + cmdVelTopic);
+        Debug.Log("[LIMO] Abonnement actif : " + odomTopic);
+    }
+
+    void Update()
+    {
+        if (!unityControlsGazebo)
+            return;
+
+        float linear = 0f;
+        float angular = 0f;
+
+        if (Input.GetKey(KeyCode.W))
+            linear = linearSpeed;
+
+        if (Input.GetKey(KeyCode.S))
+            linear = -linearSpeed;
+
+        if (Input.GetKey(KeyCode.A))
+            angular = angularSpeed;
+
+        if (Input.GetKey(KeyCode.D))
+            angular = -angularSpeed;
+
+        TwistMsg command = new TwistMsg();
+
+        command.linear.x = linear;
+        command.angular.z = angular;
+
+        ros.Publish(cmdVelTopic, command);
     }
 
     void ReceiveOdometry(OdometryMsg msg)

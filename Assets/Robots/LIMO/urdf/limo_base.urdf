@@ -12,7 +12,7 @@
         <visual>
             <origin xyz="0 0 -0.15" rpy="0 0 1.57" />
             <geometry>
-                <mesh filename="package://limo_description/meshes/limo_base.dae" scale="1 1 1"/>
+                <mesh filename="limo_base.dae" scale="1 1 1"/>
             </geometry>
         </visual>
         <collision>
@@ -49,7 +49,7 @@
             <visual>
                 <origin xyz="0 0 0" rpy="0 0 0" />
                 <geometry>
-                    <mesh filename="package://limo_description/meshes/limo_wheel.dae" />
+                    <mesh filename="limo_wheel.dae" />
                 </geometry>
             </visual>
             <collision>
@@ -84,7 +84,7 @@
             <visual>
                 <origin xyz="0 0 0" rpy="0 0 3.14" />
                 <geometry>
-                    <mesh filename="package://limo_description/meshes/limo_wheel.dae" />
+                    <mesh filename="limo_wheel.dae" />
                 </geometry>
             </visual>
             <collision>
@@ -119,7 +119,7 @@
             <visual>
                 <origin xyz="0 0 0" rpy="0 0 0" />
                 <geometry>
-                    <mesh filename="package://limo_description/meshes/limo_wheel.dae" />
+                    <mesh filename="limo_wheel.dae" />
                 </geometry>
             </visual>
             <collision>
@@ -154,7 +154,7 @@
             <visual>
                 <origin xyz="0 0 0" rpy="0 0 3.14" />
                 <geometry>
-                    <mesh filename="package://limo_description/meshes/limo_wheel.dae" />
+                    <mesh filename="limo_wheel.dae" />
                 </geometry>
             </visual>
             <collision>
