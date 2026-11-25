@@ -1,0 +1,803 @@
+
+using UnityEngine;
+using Unity.Robotics.ROSTCPConnector;
+
+using RosMessageTypes.Geometry;
+using RosMessageTypes.Nav;
+using RosMessageTypes.MycobotInterfaces;
+
+public class RosLimoBidirectional : MonoBehaviour
+{
+    // =====================================================
+    // ROS
+    // =====================================================
+
+    [Header("ROS - LIMO")]
+    public string cmdVelTopic = "/cmd_vel";
+    public string odomTopic = "/odom";
+
+    [Header("ROS - MYCOBOT")]
+    public string getAnglesService = "/get_angles";
+    public string getCoordsService = "/get_coords";
+    public string setAnglesService = "/set_angles";
+    public string setCoordsService = "/set_coords";
+    public string gripperService = "/set_gripper";
+
+    private ROSConnection ros;
+
+    // =====================================================
+    // LIMO
+    // =====================================================
+
+    [Header("LIMO - Commande")]
+    public bool unityControlsLimo = true;
+    public float linearSpeed = 0.5f;
+    public float angularSpeed = 1.0f;
+
+    [Header("LIMO - Synchronisation")]
+    public Transform limoRoot;
+    public float positionScale = 1f;
+    public bool invertYaw = false;
+    public bool smoothMotion = true;
+    public float positionLerpSpeed = 10f;
+    public float rotationLerpSpeed = 10f;
+
+    private Vector3 initialUnityPosition;
+    private Quaternion initialUnityRotation;
+    private Quaternion frameAlignment;
+
+    private Vector3 initialGazeboPosition;
+    private float initialGazeboYaw;
+
+    private Vector3 latestGazeboPosition;
+    private float latestGazeboYaw;
+
+    private Vector3 targetUnityPosition;
+    private Quaternion targetUnityRotation;
+
+    private bool receivedFirstOdom;
+    private bool hasPendingPose;
+
+    // =====================================================
+    // MYCOBOT - ARTICULATIONS UNITY
+    // =====================================================
+
+    [Header("MYCOBOT - Articulations J1 à J6")]
+    public ArticulationBody[] armJoints = new ArticulationBody[6];
+
+    [Header("MYCOBOT - Réglages articulations")]
+    public float jointStep = 5f;
+    public float angleMultiplier = 1f;
+
+    public bool[] invertJoint = new bool[6]
+    {
+        false, false, false, false, false, false
+    };
+
+    private float[] currentAngles = new float[6];
+
+    // =====================================================
+    // SET ANGLES
+    // =====================================================
+
+    [Header("MYCOBOT - Set Angles")]
+    [Range(1, 100)]
+    public int angleCommandSpeed = 30;
+
+    private bool angleRequestPending = false;
+
+    // =====================================================
+    // SET COORDS
+    // =====================================================
+
+    [Header("MYCOBOT - Coordonnées cartésiennes")]
+    public float coordX = 150f;
+    public float coordY = 0f;
+    public float coordZ = 150f;
+
+    public float coordRX = 0f;
+    public float coordRY = 0f;
+    public float coordRZ = 0f;
+
+    [Range(1, 100)]
+    public int coordSpeed = 30;
+
+    public int coordModel = 0;
+
+    private bool coordsRequestPending = false;
+
+    // =====================================================
+    // GRIPPER
+    // =====================================================
+
+    [Header("MYCOBOT - Pince")]
+    public bool gripperOpenStatus = true;
+
+    private bool gripperRequestPending = false;
+
+    // =====================================================
+    // LECTURE ETAT ROBOT
+    // =====================================================
+
+    [Header("MYCOBOT - Lecture des positions")]
+    public bool autoReadAngles = true;
+    public bool autoReadCoords = false;
+
+    [Min(0.5f)]
+    public float readInterval = 1f;
+
+    private float nextReadTime;
+
+    private bool anglesReadPending;
+    private bool coordsReadPending;
+
+    // Accumulation des mouvements pendant qu'une requête SetAngles est en cours.
+    // Cela évite de perdre les pressions clavier rapides.
+    private readonly float[] pendingJointDeltas = new float[6];
+    private bool pendingResetToZero = false;
+
+    // =====================================================
+    // INITIALISATION
+    // =====================================================
+
+    private void Start()
+    {
+        if (limoRoot == null)
+            limoRoot = transform;
+
+        initialUnityPosition = limoRoot.position;
+        initialUnityRotation = limoRoot.rotation;
+
+        ros = ROSConnection.GetOrCreateInstance();
+
+        // LIMO
+        ros.RegisterPublisher<TwistMsg>(cmdVelTopic);
+        ros.Subscribe<OdometryMsg>(
+            odomTopic,
+            ReceiveOdometry
+        );
+
+        // SERVICES MYCOBOT
+        ros.RegisterRosService<GetAnglesRequest, GetAnglesResponse>(
+            getAnglesService
+        );
+
+        ros.RegisterRosService<GetCoordsRequest, GetCoordsResponse>(
+            getCoordsService
+        );
+
+        ros.RegisterRosService<SetAnglesRequest, SetAnglesResponse>(
+            setAnglesService
+        );
+
+        ros.RegisterRosService<SetCoordsRequest, SetCoordsResponse>(
+            setCoordsService
+        );
+
+        ros.RegisterRosService<GripperStatusRequest, GripperStatusResponse>(
+            gripperService
+        );
+
+        Debug.Log("[ROS] Connexion LIMO et MyCobot initialisée.");
+    }
+
+    // =====================================================
+    // UPDATE
+    // =====================================================
+
+    private void Update()
+    {
+        if (ros == null)
+            return;
+
+        HandleLimoKeyboard();
+        HandleMyCobotKeyboard();
+
+        if (Time.time >= nextReadTime)
+        {
+            nextReadTime = Time.time + readInterval;
+
+            if (autoReadAngles &&
+                !angleRequestPending &&
+                !anglesReadPending &&
+                !HasPendingJointDeltas() &&
+                !pendingResetToZero)
+            {
+                RequestAngles();
+            }
+
+            if (autoReadCoords)
+                RequestCoords();
+        }
+    }
+
+    // =====================================================
+    // LIMO - CLAVIER AZERTY
+    // Z/S : avancer / reculer
+    // Q/D : tourner
+    // =====================================================
+
+    private void HandleLimoKeyboard()
+    {
+        if (!unityControlsLimo)
+            return;
+
+        float linear = 0f;
+        float angular = 0f;
+
+        if (Input.GetKey(KeyCode.W))
+            linear = linearSpeed;
+
+        if (Input.GetKey(KeyCode.S))
+            linear = -linearSpeed;
+
+        if (Input.GetKey(KeyCode.A))
+            angular = angularSpeed;
+
+        if (Input.GetKey(KeyCode.D))
+            angular = -angularSpeed;
+
+        TwistMsg command = new TwistMsg();
+
+        command.linear.x = linear;
+        command.angular.z = angular;
+
+        ros.Publish(cmdVelTopic, command);
+    }
+
+    // =====================================================
+    // LIMO - ODOMETRIE
+    // =====================================================
+
+    private void ReceiveOdometry(OdometryMsg msg)
+    {
+        Vector3 gazeboPosition = new Vector3(
+            (float)msg.pose.pose.position.x,
+            (float)msg.pose.pose.position.y,
+            (float)msg.pose.pose.position.z
+        );
+
+        double qx = msg.pose.pose.orientation.x;
+        double qy = msg.pose.pose.orientation.y;
+        double qz = msg.pose.pose.orientation.z;
+        double qw = msg.pose.pose.orientation.w;
+
+        double sinYaw = 2.0 * (qw * qz + qx * qy);
+        double cosYaw = 1.0 - 2.0 * (qy * qy + qz * qz);
+
+        float gazeboYaw = (float)System.Math.Atan2(
+            sinYaw,
+            cosYaw
+        );
+
+        latestGazeboPosition = gazeboPosition;
+        latestGazeboYaw = gazeboYaw;
+
+        if (!receivedFirstOdom)
+        {
+            initialGazeboPosition = gazeboPosition;
+            initialGazeboYaw = gazeboYaw;
+
+            Quaternion initialConvertedRotation =
+                Quaternion.Euler(
+                    0f,
+                    -initialGazeboYaw * Mathf.Rad2Deg,
+                    0f
+                );
+
+            frameAlignment =
+                initialUnityRotation *
+                Quaternion.Inverse(initialConvertedRotation);
+
+            receivedFirstOdom = true;
+        }
+
+        Vector3 deltaGazebo =
+            gazeboPosition - initialGazeboPosition;
+
+        Vector3 deltaUnity = new Vector3(
+            -deltaGazebo.y,
+            deltaGazebo.z,
+            deltaGazebo.x
+        );
+
+        targetUnityPosition =
+            initialUnityPosition +
+            frameAlignment * (deltaUnity * positionScale);
+
+        float deltaYaw = Mathf.DeltaAngle(
+            0f,
+            (gazeboYaw - initialGazeboYaw) * Mathf.Rad2Deg
+        );
+
+        if (invertYaw)
+            deltaYaw = -deltaYaw;
+
+        targetUnityRotation =
+            initialUnityRotation *
+            Quaternion.Euler(0f, -deltaYaw, 0f);
+
+        hasPendingPose = true;
+    }
+
+    // =====================================================
+    // FIXED UPDATE - POSITION LIMO
+    // =====================================================
+
+    private void FixedUpdate()
+    {
+        if (!receivedFirstOdom || !hasPendingPose || limoRoot == null)
+            return;
+
+        if (!smoothMotion)
+        {
+            limoRoot.SetPositionAndRotation(
+                targetUnityPosition,
+                targetUnityRotation
+            );
+        }
+        else
+        {
+            float posAlpha = 1f - Mathf.Exp(
+                -positionLerpSpeed * Time.fixedDeltaTime
+            );
+
+            float rotAlpha = 1f - Mathf.Exp(
+                -rotationLerpSpeed * Time.fixedDeltaTime
+            );
+
+            limoRoot.position = Vector3.Lerp(
+                limoRoot.position,
+                targetUnityPosition,
+                posAlpha
+            );
+
+            limoRoot.rotation = Quaternion.Slerp(
+                limoRoot.rotation,
+                targetUnityRotation,
+                rotAlpha
+            );
+        }
+    }
+
+    // =====================================================
+    // MYCOBOT - CLAVIER
+    // M/L/K/J/H/G : J1/J2/J3/J4/J5/J6
+    // O : ouvrir pince
+    // P : fermer pince
+    // C : remettre les six articulations à 0°
+    // =====================================================
+
+    private void HandleMyCobotKeyboard()
+    {
+        if (Input.GetKeyDown(KeyCode.M))
+            ChangeJoint(0);
+
+        if (Input.GetKeyDown(KeyCode.L))
+            ChangeJoint(1);
+
+        if (Input.GetKeyDown(KeyCode.K))
+            ChangeJoint(2);
+
+        if (Input.GetKeyDown(KeyCode.J))
+            ChangeJoint(3);
+
+        if (Input.GetKeyDown(KeyCode.H))
+            ChangeJoint(4);
+
+        if (Input.GetKeyDown(KeyCode.G))
+            ChangeJoint(5);
+
+        if (Input.GetKeyDown(KeyCode.O))
+            SetGripper(true);
+
+        if (Input.GetKeyDown(KeyCode.P))
+            SetGripper(false);
+
+        if (Input.GetKeyDown(KeyCode.C))
+            ResetAllJointsToZero();
+        
+        // R : synchroniser Unity avec les angles réels du MyCobot
+        if (Input.GetKeyDown(KeyCode.R))
+        {
+            RequestAngles();
+        }
+    }
+
+    // =====================================================
+    // CHANGER ANGLE
+    // =====================================================
+
+    private void ChangeJoint(int index)
+    {
+        if (index < 0 || index >= 6 || pendingResetToZero)
+            return;
+
+        float increment = jointStep;
+
+        // Shift inverse le sens du mouvement.
+        if (Input.GetKey(KeyCode.LeftShift) ||
+            Input.GetKey(KeyCode.RightShift))
+        {
+            increment = -increment;
+        }
+
+        // Inversion individuelle selon l'orientation du joint dans le modèle.
+        if (invertJoint != null &&
+            invertJoint.Length > index &&
+            invertJoint[index])
+        {
+            increment = -increment;
+        }
+
+        if (angleRequestPending || anglesReadPending)
+        {
+            // Ne pas rejeter la commande : attendre la réponse ROS en cours,
+            // puis envoyer le déplacement cumulé.
+            pendingJointDeltas[index] += increment;
+            Debug.Log($"[MYCOBOT] J{index + 1} en attente : {pendingJointDeltas[index]:F1}° cumulés.");
+            return;
+        }
+
+        // Utiliser le dernier état connu. Les angles sont actualisés
+        // périodiquement par GetAngles, pas à chaque pression de touche.
+        currentAngles[index] += increment;
+        ApplyAnglesToUnity();
+        SendAngles();
+    }
+
+    private bool HasPendingJointDeltas()
+    {
+        for (int i = 0; i < 6; i++)
+        {
+            if (Mathf.Abs(pendingJointDeltas[i]) > 0.0001f)
+                return true;
+        }
+
+        return false;
+    }
+
+    private void ApplyPendingJointDeltas()
+    {
+        bool hasChanges = false;
+
+        for (int i = 0; i < 6; i++)
+        {
+            if (Mathf.Abs(pendingJointDeltas[i]) <= 0.0001f)
+                continue;
+
+            currentAngles[i] += pendingJointDeltas[i];
+            pendingJointDeltas[i] = 0f;
+            hasChanges = true;
+        }
+
+        if (hasChanges)
+        {
+            ApplyAnglesToUnity();
+            SendAngles();
+        }
+    }
+
+    // La touche C envoie 0° aux six articulations.
+    // Si une commande est déjà en cours, la remise à zéro est prioritaire
+    // et sera envoyée dès que la réponse de cette commande arrivera.
+    public void ResetAllJointsToZero()
+    {
+        if (ros == null)
+            return;
+
+        pendingResetToZero = true;
+
+        for (int i = 0; i < 6; i++)
+            pendingJointDeltas[i] = 0f;
+
+        if (!angleRequestPending && !anglesReadPending)
+            SendZeroAnglesNow();
+        else
+            Debug.Log("[MYCOBOT] Remise à zéro demandée : en attente de la fin de la requête en cours.");
+    }
+
+    private void SendZeroAnglesNow()
+    {
+        if (!pendingResetToZero || angleRequestPending || anglesReadPending)
+            return;
+
+        for (int i = 0; i < 6; i++)
+            currentAngles[i] = 0f;
+
+        ApplyAnglesToUnity();
+        pendingResetToZero = false;
+
+        Debug.Log("[MYCOBOT] Envoi de 0° sur J1 à J6.");
+        SendAngles();
+    }
+
+    // =====================================================
+    // SET ANGLES - VERSION CORRIGEE
+    // =====================================================
+
+    public void SendAngles()
+    {
+        if (ros == null || angleRequestPending)
+            return;
+
+        angleRequestPending = true;
+
+        SetAnglesRequest request = new SetAnglesRequest(
+            currentAngles[0],
+            currentAngles[1],
+            currentAngles[2],
+            currentAngles[3],
+            currentAngles[4],
+            currentAngles[5],
+            (sbyte)Mathf.Clamp(angleCommandSpeed, 1, 100)
+        );
+
+        Debug.Log("[MYCOBOT] Envoi SetAngles : " + request);
+
+        ros.SendServiceMessage<SetAnglesResponse>(
+            setAnglesService,
+            request,
+            response =>
+            {
+                angleRequestPending = false;
+
+                if (response == null)
+                {
+                    Debug.LogError("[MYCOBOT] Réponse SetAngles vide.");
+
+                    // Ne pas laisser C bloqué si le service n'a pas répondu.
+                    if (pendingResetToZero)
+                        SendZeroAnglesNow();
+                    return;
+                }
+
+                Debug.Log(
+                    "[MYCOBOT] SetAngles réponse flag = " +
+                    response.flag
+                );
+
+                // Une remise à zéro demandée pendant le mouvement est prioritaire.
+                if (pendingResetToZero)
+                {
+                    SendZeroAnglesNow();
+                    return;
+                }
+
+                // Envoyer une seule consigne regroupant les touches pressées
+                // pendant que la requête précédente était en cours.
+                ApplyPendingJointDeltas();
+            }
+        );
+    }
+
+    // =====================================================
+    // GET ANGLES
+    // =====================================================
+
+    public void RequestAngles()
+    {
+        if (ros == null || anglesReadPending || angleRequestPending ||
+            HasPendingJointDeltas() || pendingResetToZero)
+            return;
+
+        anglesReadPending = true;
+
+        GetAnglesRequest request = new GetAnglesRequest();
+
+        ros.SendServiceMessage<GetAnglesResponse>(
+            getAnglesService,
+            request,
+            response =>
+            {
+                anglesReadPending = false;
+
+                if (response == null)
+                {
+                    Debug.LogError("[MYCOBOT] Impossible de lire les angles réels.");
+
+                    if (pendingResetToZero)
+                        SendZeroAnglesNow();
+                    return;
+                }
+
+                // Synchroniser les valeurs Unity avec les angles réellement
+                // mesurés par le MyCobot (y compris après une commande terminal).
+                currentAngles[0] = response.joint_1;
+                currentAngles[1] = response.joint_2;
+                currentAngles[2] = response.joint_3;
+                currentAngles[3] = response.joint_4;
+                currentAngles[4] = response.joint_5;
+                currentAngles[5] = response.joint_6;
+
+                ApplyAnglesToUnity();
+
+                Debug.Log(
+                    "[MYCOBOT] Angles réels synchronisés : " +
+                    string.Join(", ", currentAngles)
+                );
+
+                // Priorité à C ; sinon traiter les touches reçues pendant GetAngles.
+                if (pendingResetToZero)
+                    SendZeroAnglesNow();
+                else
+                    ApplyPendingJointDeltas();
+            }
+        );
+    }
+
+    // =====================================================
+    // SYNCHRONISATION ARTICULATIONS UNITY
+    // =====================================================
+
+    private void ApplyAnglesToUnity()
+    {
+        if (armJoints == null || armJoints.Length < 6)
+            return;
+
+        for (int i = 0; i < 6; i++)
+        {
+            ArticulationBody joint = armJoints[i];
+
+            if (joint == null)
+                continue;
+
+            ArticulationDrive drive = joint.xDrive;
+
+            float angle = currentAngles[i] * angleMultiplier;
+
+            if (invertJoint != null &&
+                invertJoint.Length > i &&
+                invertJoint[i])
+            {
+                angle = -angle;
+            }
+
+            drive.target = angle;
+            joint.xDrive = drive;
+        }
+    }
+
+    // =====================================================
+    // GET COORDS
+    // =====================================================
+
+    public void RequestCoords()
+    {
+        if (ros == null || coordsReadPending)
+            return;
+
+        coordsReadPending = true;
+
+        GetCoordsRequest request = new GetCoordsRequest();
+
+        ros.SendServiceMessage<GetCoordsResponse>(
+            getCoordsService,
+            request,
+            response =>
+            {
+                coordsReadPending = false;
+
+                if (response == null)
+                    return;
+
+                coordX = response.x;
+                coordY = response.y;
+                coordZ = response.z;
+
+                coordRX = response.rx;
+                coordRY = response.ry;
+                coordRZ = response.rz;
+
+                Debug.Log(
+                    "[MYCOBOT] Coordonnées : " +
+                    $"X={coordX:F1}, Y={coordY:F1}, " +
+                    $"Z={coordZ:F1}, RX={coordRX:F1}, " +
+                    $"RY={coordRY:F1}, RZ={coordRZ:F1}"
+                );
+            }
+        );
+    }
+
+    // =====================================================
+    // SET COORDS
+    // =====================================================
+
+    public void SendCoords()
+    {
+        if (ros == null || coordsRequestPending)
+            return;
+
+        coordsRequestPending = true;
+
+        SetCoordsRequest request = new SetCoordsRequest();
+
+        request.x = coordX;
+        request.y = coordY;
+        request.z = coordZ;
+
+        request.rx = coordRX;
+        request.ry = coordRY;
+        request.rz = coordRZ;
+
+        request.speed = (sbyte)Mathf.Clamp(coordSpeed, 1, 100);
+        request.model = (sbyte)coordModel;
+
+        ros.SendServiceMessage<SetCoordsResponse>(
+            setCoordsService,
+            request,
+            response =>
+            {
+                coordsRequestPending = false;
+
+                if (response == null)
+                    return;
+
+                Debug.Log(
+                    "[MYCOBOT] SetCoords flag = " +
+                    response.flag
+                );
+            }
+        );
+    }
+
+    // =====================================================
+    // GRIPPER
+    // =====================================================
+
+    public void SetGripper(bool open)
+    {
+        if (ros == null || gripperRequestPending)
+            return;
+
+        gripperRequestPending = true;
+
+        GripperStatusRequest request =
+            new GripperStatusRequest();
+
+        request.status = open;
+
+        ros.SendServiceMessage<GripperStatusResponse>(
+            gripperService,
+            request,
+            response =>
+            {
+                gripperRequestPending = false;
+
+                if (response == null)
+                    return;
+
+                gripperOpenStatus = open;
+
+                Debug.Log(
+                    "[MYCOBOT] Gripper flag = " +
+                    response.flag
+                );
+            }
+        );
+    }
+
+    // =====================================================
+    // ARRET LIMO
+    // =====================================================
+
+    private void OnDisable()
+    {
+        StopLimo();
+    }
+
+    private void OnDestroy()
+    {
+        StopLimo();
+    }
+
+    private void StopLimo()
+    {
+        if (ros == null)
+            return;
+
+        TwistMsg stop = new TwistMsg();
+
+        ros.Publish(cmdVelTopic, stop);
+    }
+}

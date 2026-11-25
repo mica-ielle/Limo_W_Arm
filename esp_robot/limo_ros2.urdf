@@ -1,0 +1,471 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<robot name="limo_ros2">
+  <material name="material0">
+    <texture filename="package://resources/joint1.png" />
+  </material>
+  <material name="a0000000-0000-0000-0000-000000000000">
+    <color rgba="0.9804 0.9804 0.9804 1" />
+  </material>
+  <material name="Mesh">
+    <color rgba="0.2 0.2 0.2 1" />
+  </material>
+  <link name="base_footprint" />
+  <link name="base_link">
+    <visual>
+      <origin rpy="0 0 -1.5708" xyz="0 0 -0.004" />
+      <geometry>
+        <mesh filename="package://meshes/joint1.dae" scale="1 1 1" />
+      </geometry>
+      <material name="material0">
+        <texture filename="package://resources/joint1.png" />
+      </material>
+    </visual>
+    <collision>
+      <origin rpy="0 0 -1.5708" />
+      <geometry>
+        <mesh filename="package://meshes/joint1.dae" scale="1 1 1" />
+      </geometry>
+    </collision>
+  </link>
+  <link name="joint1">
+    <visual>
+      <origin rpy="0 0 -1.5708" xyz="0 0 -0.004" />
+      <geometry>
+        <mesh filename="package://meshes/joint1.dae" scale="1 1 1" />
+      </geometry>
+      <material name="material0">
+        <texture filename="package://resources/joint1.png" />
+      </material>
+    </visual>
+    <collision>
+      <origin rpy="0 0 -1.5708" />
+      <geometry>
+        <mesh filename="package://meshes/joint1.dae" scale="1 1 1" />
+      </geometry>
+    </collision>
+  </link>
+  <link name="joint2">
+    <visual>
+      <origin rpy="0 0 -1.5708" xyz="0 0 -0.06096" />
+      <geometry>
+        <mesh filename="package://meshes/joint2.dae" scale="1 1 1" />
+      </geometry>
+      <material name="material0">
+        <texture filename="package://resources/joint1.png" />
+      </material>
+    </visual>
+    <collision>
+      <origin rpy="0 0 -1.5708" xyz="0 0 -0.06096" />
+      <geometry>
+        <mesh filename="package://meshes/joint2.dae" scale="1 1 1" />
+      </geometry>
+    </collision>
+  </link>
+  <link name="joint3">
+    <visual>
+      <origin rpy="0 4.712389 0" xyz="0 0 0.03256" />
+      <geometry>
+        <mesh filename="package://meshes/joint3.dae" scale="1 1 1" />
+      </geometry>
+      <material name="material0">
+        <texture filename="package://resources/joint1.png" />
+      </material>
+    </visual>
+    <collision>
+      <origin rpy="0 4.712389 0" xyz="0 0 0.03256" />
+      <geometry>
+        <mesh filename="package://meshes/joint3.dae" scale="1 1 1" />
+      </geometry>
+    </collision>
+  </link>
+  <link name="joint4">
+    <visual>
+      <origin rpy="0 4.712389 0" xyz="0 0 0.03056" />
+      <geometry>
+        <mesh filename="package://meshes/joint4.dae" scale="1 1 1" />
+      </geometry>
+      <material name="material0">
+        <texture filename="package://resources/joint1.png" />
+      </material>
+    </visual>
+    <collision>
+      <origin rpy="0 4.712389 0" xyz="0 0 0.03056" />
+      <geometry>
+        <mesh filename="package://meshes/joint4.dae" scale="1 1 1" />
+      </geometry>
+    </collision>
+  </link>
+  <link name="joint5">
+    <visual>
+      <origin rpy="-1.5708 0 0" xyz="0 0 -0.03356" />
+      <geometry>
+        <mesh filename="package://meshes/joint5.dae" scale="1 1 1" />
+      </geometry>
+      <material name="material0">
+        <texture filename="package://resources/joint1.png" />
+      </material>
+    </visual>
+    <collision>
+      <origin rpy="-1.5708 0 0" xyz="0 0 -0.03356" />
+      <geometry>
+        <mesh filename="package://meshes/joint5.dae" scale="1 1 1" />
+      </geometry>
+    </collision>
+  </link>
+  <link name="joint6">
+    <visual>
+      <origin xyz="0 0 -0.038" />
+      <geometry>
+        <mesh filename="package://meshes/joint6.dae" scale="1 1 1" />
+      </geometry>
+      <material name="material0">
+        <texture filename="package://resources/joint1.png" />
+      </material>
+    </visual>
+    <collision>
+      <origin xyz="0 0 -0.038" />
+      <geometry>
+        <mesh filename="package://meshes/joint6.dae" scale="1 1 1" />
+      </geometry>
+    </collision>
+  </link>
+  <link name="joint6_flange">
+    <visual>
+      <origin xyz="0 0 -0.012" />
+      <geometry>
+        <mesh filename="package://meshes/joint7.dae" scale="1 1 1" />
+      </geometry>
+      <material name="material0">
+        <texture filename="package://resources/joint1.png" />
+      </material>
+    </visual>
+    <collision>
+      <origin xyz="0 0 -0.012" />
+      <geometry>
+        <mesh filename="package://meshes/joint7.dae" scale="1 1 1" />
+      </geometry>
+    </collision>
+  </link>
+  <link name="gripper_base">
+    <visual>
+      <origin xyz="0 0 -0.012" />
+      <geometry>
+        <mesh filename="package://meshes/gripper_base.dae" scale="1 1 1" />
+      </geometry>
+      <material name="a0000000-0000-0000-0000-000000000000">
+        <color rgba="0.9804 0.9804 0.9804 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin xyz="0 0 -0.012" />
+      <geometry>
+        <mesh filename="package://meshes/gripper_base.dae" scale="1 1 1" />
+      </geometry>
+    </collision>
+  </link>
+  <link name="gripper_right2">
+    <visual>
+      <origin xyz="-0.005 -0.0195 -0.012" />
+      <geometry>
+        <mesh filename="package://meshes/gripper_right2.dae" scale="0.999999 1.000001 1" />
+      </geometry>
+      <material name="a0000000-0000-0000-0000-000000000000">
+        <color rgba="0.9804 0.9804 0.9804 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin xyz="-0.005 -0.0195 -0.012" />
+      <geometry>
+        <mesh filename="package://meshes/gripper_right2.dae" scale="0.999999 1.000001 1" />
+      </geometry>
+    </collision>
+  </link>
+  <link name="gripper_right3">
+    <visual>
+      <origin xyz="-0.012 0.0025 -0.012" />
+      <geometry>
+        <mesh filename="package://meshes/gripper_right3.dae" scale="0.999999 1.000001 1" />
+      </geometry>
+      <material name="a0000000-0000-0000-0000-000000000000">
+        <color rgba="0.9804 0.9804 0.9804 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin xyz="-0.012 0.0025 -0.012" />
+      <geometry>
+        <mesh filename="package://meshes/gripper_right3.dae" scale="0.999999 1.000001 1" />
+      </geometry>
+    </collision>
+  </link>
+  <link name="gripper_right1">
+    <visual>
+      <origin xyz="-0.039 -0.0133 -0.012" />
+      <geometry>
+        <mesh filename="package://meshes/gripper_right1.dae" scale="0.999999 1.000001 1" />
+      </geometry>
+      <material name="a0000000-0000-0000-0000-000000000000">
+        <color rgba="0.9804 0.9804 0.9804 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin xyz="-0.039 -0.0133 -0.012" />
+      <geometry>
+        <mesh filename="package://meshes/gripper_right1.dae" scale="0.999999 1.000001 1" />
+      </geometry>
+    </collision>
+  </link>
+  <link name="gripper_left2">
+    <visual>
+      <origin xyz="0.005 -0.0195 -0.012" />
+      <geometry>
+        <mesh filename="package://meshes/gripper_left2.dae" scale="0.999999 1.000001 1" />
+      </geometry>
+      <material name="a0000000-0000-0000-0000-000000000000">
+        <color rgba="0.9804 0.9804 0.9804 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin xyz="0.005 -0.0195 -0.012" />
+      <geometry>
+        <mesh filename="package://meshes/gripper_left2.dae" scale="0.999999 1.000001 1" />
+      </geometry>
+    </collision>
+  </link>
+  <link name="gripper_left3">
+    <visual>
+      <origin xyz="0.012 0.0025 -0.012" />
+      <geometry>
+        <mesh filename="package://meshes/gripper_left3.dae" scale="0.999999 1.000001 1" />
+      </geometry>
+      <material name="a0000000-0000-0000-0000-000000000000">
+        <color rgba="0.9804 0.9804 0.9804 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin xyz="0.012 0.0025 -0.012" />
+      <geometry>
+        <mesh filename="package://meshes/gripper_left3.dae" scale="0.999999 1.000001 1" />
+      </geometry>
+    </collision>
+  </link>
+  <link name="gripper_left1">
+    <visual>
+      <origin xyz="0.039 -0.0133 -0.012" />
+      <geometry>
+        <mesh filename="package://meshes/gripper_left1.dae" scale="0.999999 1.000001 1" />
+      </geometry>
+      <material name="a0000000-0000-0000-0000-000000000000">
+        <color rgba="0.9804 0.9804 0.9804 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin xyz="0.039 -0.0133 -0.012" />
+      <geometry>
+        <mesh filename="package://meshes/gripper_left1.dae" scale="0.999999 1.000001 1" />
+      </geometry>
+    </collision>
+  </link>
+  <link name="rear_right_wheel_link">
+    <inertial>
+      <origin rpy="0 0 0" xyz="0 0 0" />
+      <mass value="0.5" />
+      <inertia ixx="0.0105499997735023" ixy="0" ixz="0" iyy="0.000749999948311597" iyz="0" izz="0.0105499997735023" />
+    </inertial>
+    <visual>
+      <origin rpy="0 0 -3.143185" />
+      <geometry>
+        <mesh filename="package://meshes/limo_wheel.dae" scale="1 1 1" />
+      </geometry>
+      <material name="Mesh">
+        <color rgba="0.2 0.2 0.2 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin rpy="-4.713185 0 0" xyz="0 0.0225 0" />
+      <geometry>
+        <cylinder length="0.045" radius="0.045" />
+      </geometry>
+    </collision>
+  </link>
+  <link name="rear_left_wheel_link">
+    <inertial>
+      <origin rpy="0 0 0" xyz="0 0 0" />
+      <mass value="0.5" />
+      <inertia ixx="0.0105499997735023" ixy="0" ixz="0" iyy="0.000749999948311597" iyz="0" izz="0.0105499997735023" />
+    </inertial>
+    <visual>
+      <geometry>
+        <mesh filename="package://meshes/limo_wheel.dae" scale="1 1 1" />
+      </geometry>
+      <material name="Mesh">
+        <color rgba="0.2 0.2 0.2 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin rpy="-4.713185 0 0" xyz="0 0.0225 0" />
+      <geometry>
+        <cylinder length="0.045" radius="0.045" />
+      </geometry>
+    </collision>
+  </link>
+  <link name="front_right_wheel_link">
+    <inertial>
+      <origin rpy="0 0 0" xyz="0 0 0" />
+      <mass value="0.5" />
+      <inertia ixx="0.0105499997735023" ixy="0" ixz="0" iyy="0.000749999948311597" iyz="0" izz="0.0105499997735023" />
+    </inertial>
+    <visual>
+      <origin rpy="0 0 -3.143185" />
+      <geometry>
+        <mesh filename="package://meshes/limo_wheel.dae" scale="1 1 1" />
+      </geometry>
+      <material name="Mesh">
+        <color rgba="0.2 0.2 0.2 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin rpy="-4.713185 0 0" xyz="0 0.0225 0" />
+      <geometry>
+        <cylinder length="0.045" radius="0.045" />
+      </geometry>
+    </collision>
+  </link>
+  <link name="front_left_wheel_link">
+    <inertial>
+      <origin rpy="0 0 0" xyz="0 0 0" />
+      <mass value="0.5" />
+      <inertia ixx="0.0105499997735023" ixy="0" ixz="0" iyy="0.000749999948311597" iyz="0" izz="0.0105499997735023" />
+    </inertial>
+    <visual>
+      <geometry>
+        <mesh filename="package://meshes/limo_wheel.dae" scale="1 1 1" />
+      </geometry>
+      <material name="Mesh">
+        <color rgba="0.2 0.2 0.2 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin rpy="-4.713185 0 0" xyz="0 0.0225 0" />
+      <geometry>
+        <cylinder length="0.045" radius="0.045" />
+      </geometry>
+    </collision>
+  </link>
+  <link name="inertial_link">
+    <inertial>
+      <origin rpy="0 0 0" xyz="0 0 0" />
+      <mass value="2.1556999683" />
+      <inertia ixx="0.239999979734421" ixy="0" ixz="0" iyy="0.959999918937683" iyz="0" izz="0.959999918937683" />
+    </inertial>
+  </link>
+  <joint name="base_joint" type="fixed">
+    <origin xyz="0 0 0.15" />
+    <parent link="base_footprint" />
+    <child link="base_link" />
+  </joint>
+  <joint name="g_base_to_joint1" type="fixed">
+    <parent link="MyCobot280M5_gripper (1)" />
+    <child link="joint1" />
+  </joint>
+  <joint name="joint2_to_joint1" type="revolute">
+    <origin xyz="0 0 0.13156" />
+    <parent link="joint1" />
+    <child link="joint2" />
+    <limit lower="-2.93210012373166" upper="2.93210012373166" effort="1000" velocity="50" />
+  </joint>
+  <joint name="joint3_to_joint2" type="revolute">
+    <origin rpy="0 1.570796 -1.5708" />
+    <parent link="joint2" />
+    <child link="joint3" />
+    <limit lower="-2.44339994747563" upper="2.44339994747563" effort="1000" velocity="50" />
+  </joint>
+  <joint name="joint4_to_joint3" type="revolute">
+    <origin xyz="-0.1104 0 0" />
+    <parent link="joint3" />
+    <child link="joint4" />
+    <limit lower="-2.61790011444191" upper="2.61790011444191" effort="1000" velocity="50" />
+  </joint>
+  <joint name="joint5_to_joint4" type="revolute">
+    <origin rpy="0 0 -1.5708" xyz="-0.096 0 0.06462" />
+    <parent link="joint4" />
+    <child link="joint5" />
+    <limit lower="-2.61790011444191" upper="2.61790011444191" effort="1000" velocity="50" />
+  </joint>
+  <joint name="joint6_to_joint5" type="revolute">
+    <origin rpy="0 4.712389 -4.712381" xyz="0 -0.07318 0" />
+    <parent link="joint5" />
+    <child link="joint6" />
+    <limit lower="-2.7052001321951" upper="2.79249988363219" effort="1000" velocity="50" />
+  </joint>
+  <joint name="joint6output_to_joint6" type="revolute">
+    <origin rpy="-1.5708 0 0" xyz="0 0.0456 0" />
+    <parent link="joint6" />
+    <child link="joint6_flange" />
+    <limit lower="-3.14158996609279" upper="3.14158996609279" effort="1000" velocity="50" />
+  </joint>
+  <joint name="joint6output_to_gripper_base" type="fixed">
+    <origin rpy="-4.704185 0 0" xyz="0 0 0.034" />
+    <parent link="joint6_flange" />
+    <child link="gripper_base" />
+  </joint>
+  <joint name="gripper_base_to_gripper_right2" type="revolute">
+    <origin xyz="0.005 0.027 0" />
+    <parent link="gripper_base" />
+    <child link="gripper_right2" />
+    <limit lower="-0.500000001963219" upper="0.80000000314115" effort="1000" velocity="50" />
+  </joint>
+  <joint name="gripper_base_to_gripper_right3" type="revolute">
+    <origin xyz="0.012 0.005 0" />
+    <parent link="gripper_base" />
+    <child link="gripper_right3" />
+    <limit lower="-0.150000000588966" upper="0.70000003603802" effort="1000" velocity="50" />
+  </joint>
+  <joint name="gripper_right3_to_gripper_right1" type="revolute">
+    <origin xyz="0.027 0.016 0" />
+    <parent link="gripper_right3" />
+    <child link="gripper_right1" />
+    <limit lower="-0.500000001963219" upper="0.500000001963219" effort="1000" velocity="50" />
+  </joint>
+  <joint name="gripper_base_to_gripper_left2" type="revolute">
+    <origin xyz="-0.005 0.027 0" />
+    <parent link="gripper_base" />
+    <child link="gripper_left2" />
+    <limit lower="-0.80000000314115" upper="0.500000001963219" effort="1000" velocity="50" />
+  </joint>
+  <joint name="gripper_controller" type="revolute">
+    <origin xyz="-0.012 0.005 0" />
+    <parent link="gripper_base" />
+    <child link="gripper_left3" />
+    <limit lower="-0.739999982931856" upper="0.150000000588966" effort="1000" velocity="50" />
+  </joint>
+  <joint name="gripper_left3_to_gripper_left1" type="revolute">
+    <origin xyz="-0.027 0.016 0" />
+    <parent link="gripper_left3" />
+    <child link="gripper_left1" />
+    <limit lower="-0.500000001963219" upper="0.500000001963219" effort="1000" velocity="50" />
+  </joint>
+  <joint name="rear_right_wheel" type="continuous">
+    <origin xyz="-0.1 -0.065 -0.1" />
+    <parent link="base_link" />
+    <child link="rear_right_wheel_link" />
+  </joint>
+  <joint name="rear_left_wheel" type="continuous">
+    <origin xyz="-0.1 0.065 -0.1" />
+    <parent link="base_link" />
+    <child link="rear_left_wheel_link" />
+  </joint>
+  <joint name="front_right_wheel" type="continuous">
+    <origin xyz="0.1 -0.065 -0.1" />
+    <parent link="base_link" />
+    <child link="front_right_wheel_link" />
+  </joint>
+  <joint name="front_left_wheel" type="continuous">
+    <origin xyz="0.1 0.065 -0.1" />
+    <parent link="base_link" />
+    <child link="front_left_wheel_link" />
+  </joint>
+  <joint name="inertial_joint" type="fixed">
+    <parent link="base_link" />
+    <child link="inertial_link" />
+  </joint>
+</robot>

@@ -1,4 +1,5 @@
 
+using System.Collections;
 using System.Collections.Generic;
 using System.Text;
 using UnityEngine;
@@ -16,23 +17,14 @@ using PhysMat = UnityEngine.PhysicMaterial;
 using PhysCombine = UnityEngine.PhysicMaterialCombine;
 #endif
 
-// À placer sur la racine du LIMO.
-// Z/S : avancer/reculer
-// Q/D : tourner
 public class LimoDriveController : MonoBehaviour
 {
-    [Header("ISOLATION DES ARTICULATIONS")]
-
-    [Tooltip("Racine de la partie mécanique du LIMO. Vide = cet objet.")]
+    [Header("ISOLATION")]
     public Transform limoMechanismRoot;
-
-    [Tooltip("Racine du MyCobot à exclure complètement du contrôleur LIMO.")]
     public Transform excludeFromLimoControl;
-
-    [Tooltip("Racine ArticulationBody du LIMO. À assigner si possible.")]
     public ArticulationBody limoRootBody;
 
-    [Header("GÉOMÉTRIE")]
+    [Header("GEOMETRIE")]
     public bool autoWheelRadius = true;
     public float wheelRadius = 0.045f;
     public float trackWidth = 0.172f;
@@ -41,8 +33,6 @@ public class LimoDriveController : MonoBehaviour
     public float maxLinearSpeed = 0.5f;
     public float maxAngularSpeed = 1.5f;
     public float maxSteerAngleDeg = 20f;
-
-    [Tooltip("Vitesse de changement de l'angle de braquage en degrés/seconde.")]
     public float steerRateDegPerSec = 60f;
 
     [Header("MOTEURS DES ROUES")]
@@ -54,12 +44,12 @@ public class LimoDriveController : MonoBehaviour
     public float steerDamping = 400f;
     public float steerForceLimit = 500f;
 
-    [Header("ADHÉRENCE")]
+    [Header("ADHERENCE")]
     public bool applyWheelFriction = true;
     public float wheelFriction = 1.5f;
     public Collider ground;
 
-    [Header("SKID-STEER")]
+    [Header("SKID STEER")]
     public bool turnAssist = true;
     [Range(1f, 30f)]
     public float turnAssistStrength = 12f;
@@ -73,23 +63,25 @@ public class LimoDriveController : MonoBehaviour
 
     [Header("COMMANDES")]
     public bool useKeyboard = true;
-    public float cmdLinear;
-    public float cmdAngular;
+    public float cmdLinear = 0f;
+    public float cmdAngular = 0f;
+
+    [Header("SECURITE")]
+    public bool stopOnStart = true;
+    public bool ignoreArmLimoCollisions = true;
 
     [Header("DEBUG")]
     public bool showDebugOverlay = true;
-    public bool autoTestForward = false;
-    public bool autoTestTurn = false;
 
-    private class DriveWheel
-    {
-        public ArticulationBody body;
-        public bool left;
-        public float sign;
-        public float target;
-        public float height = float.NaN;
-        public Collider[] cols;
-    }
+private class DriveWheel
+{
+    public ArticulationBody body;
+    public bool left;
+    public float sign;
+    public float target;
+    public float height = float.NaN;
+    public Collider[] cols;
+}
 
     private class SteerHinge
     {
@@ -100,12 +92,19 @@ public class LimoDriveController : MonoBehaviour
         public float currentTarget;
     }
 
-    private readonly List<DriveWheel> driveWheels = new List<DriveWheel>();
-    private readonly List<SteerHinge> steerHinges = new List<SteerHinge>();
-    private readonly List<Collider> chassisCols = new List<Collider>();
+    private readonly List<DriveWheel> driveWheels =
+        new List<DriveWheel>();
+
+    private readonly List<SteerHinge> steerHinges =
+        new List<SteerHinge>();
+
+    private readonly List<Collider> chassisCols =
+        new List<Collider>();
 
     private ArticulationBody rootBody;
+
     private bool ackermannMode;
+    private bool initialized;
 
     private Vector3 lastPos;
     private Vector3 lastFwd;
@@ -117,7 +116,9 @@ public class LimoDriveController : MonoBehaviour
     private float chassisClear = float.NaN;
 
     private Transform SearchRoot =>
-        limoMechanismRoot != null ? limoMechanismRoot : transform;
+        limoMechanismRoot != null
+            ? limoMechanismRoot
+            : transform;
 
     private bool IsExcluded(Transform candidate)
     {
@@ -152,7 +153,8 @@ public class LimoDriveController : MonoBehaviour
         Collider[] all =
             SearchRoot.GetComponentsInChildren<Collider>(true);
 
-        List<Collider> result = new List<Collider>();
+        List<Collider> result =
+            new List<Collider>();
 
         foreach (Collider col in all)
         {
@@ -165,21 +167,60 @@ public class LimoDriveController : MonoBehaviour
         return result.ToArray();
     }
 
+    private void Awake()
+    {
+        curV = 0f;
+        curW = 0f;
+        cmdLinear = 0f;
+        cmdAngular = 0f;
+        initialized = false;
+    }
+
     private void Start()
     {
+        if (stopOnStart)
+        {
+            curV = 0f;
+            curW = 0f;
+            cmdLinear = 0f;
+            cmdAngular = 0f;
+        }
+
         InitializeLimo();
+
+        StopLimo();
+
+        initialized = false;
+
+        StartCoroutine(EnableControlsAfterPhysics());
+    }
+
+    private IEnumerator EnableControlsAfterPhysics()
+    {
+        yield return new WaitForFixedUpdate();
+        yield return new WaitForFixedUpdate();
+        yield return new WaitForFixedUpdate();
+
+        StopLimo();
+
+        initialized = true;
+
+        Debug.Log("[LIMO] Controle actif. En attente du clavier.");
     }
 
     private void InitializeLimo()
     {
-
         driveWheels.Clear();
         steerHinges.Clear();
         chassisCols.Clear();
 
-        // IMPORTANT :
-        // Ne désactive plus les scripts Controller/FKRobot des enfants.
-        // Le contrôleur du MyCobot doit rester actif.
+        if (excludeFromLimoControl == null)
+        {
+            Debug.LogError(
+                "[LIMO] Assigne la racine du MyCobot dans " +
+                "Exclude From Limo Control."
+            );
+        }
 
         ArticulationBody[] bodies = GetLimoBodies();
 
@@ -199,31 +240,36 @@ public class LimoDriveController : MonoBehaviour
 
         if (rootBody == null)
         {
-            Debug.LogError(
-                "[LIMO] Racine ArticulationBody introuvable. " +
-                "Assigne limoRootBody dans l'Inspector."
-            );
+            Debug.LogError("[LIMO] Racine ArticulationBody introuvable.");
+            return;
         }
-        else
-        {
-            if (rootBody.immovable)
-                rootBody.immovable = false;
 
-            lastPos = rootBody.transform.position;
-            lastFwd = rootBody.transform.forward;
+        if (IsExcluded(rootBody.transform))
+        {
+            Debug.LogError(
+                "[LIMO] Le Limo Root Body appartient au MyCobot !"
+            );
+            rootBody = null;
+            return;
         }
+
+        rootBody.immovable = false;
 
         foreach (ArticulationBody ab in bodies)
         {
-
             if (ab == null)
                 continue;
 
-            // On ne modifie plus les paramètres physiques
-            // de toutes les articulations du robot.
             ab.maxAngularVelocity = 100f;
+        }
 
-            if (ab.jointType != ArticulationJointType.RevoluteJoint)
+        lastPos = rootBody.transform.position;
+        lastFwd = rootBody.transform.forward;
+
+        foreach (ArticulationBody ab in bodies)
+        {
+            if (ab == null ||
+                ab.jointType != ArticulationJointType.RevoluteJoint)
                 continue;
 
             string n = ab.name.ToLowerInvariant();
@@ -259,12 +305,12 @@ public class LimoDriveController : MonoBehaviour
                 d.damping = steerDamping;
                 d.forceLimit = steerForceLimit;
 
-                float initialAngle =
+                float angle =
                     ab.jointPosition.dofCount > 0
-                    ? ab.jointPosition[0] * Mathf.Rad2Deg
-                    : 0f;
+                        ? ab.jointPosition[0] * Mathf.Rad2Deg
+                        : 0f;
 
-                d.target = initialAngle;
+                d.target = angle;
                 ab.xDrive = d;
 
                 steerHinges.Add(new SteerHinge
@@ -274,25 +320,12 @@ public class LimoDriveController : MonoBehaviour
                     sign = Mathf.Abs(dotUp) > 0.1f
                         ? Mathf.Sign(dotUp)
                         : 1f,
-                    target = initialAngle,
-                    currentTarget = initialAngle
+                    target = angle,
+                    currentTarget = angle
                 });
-
-                Debug.Log(
-                    $"[LIMO] Direction : {ab.name} " +
-                    $"({(left ? "gauche" : "droite")})"
-                );
             }
             else if (isWheel)
             {
-                if (Mathf.Abs(dotRight) < 0.5f)
-                {
-                    Debug.LogWarning(
-                        $"[LIMO] Axe inattendu pour {ab.name}. " +
-                        "Vérifie l'axe de l'articulation URDF."
-                    );
-                }
-
                 ab.twistLock = ArticulationDofLock.FreeMotion;
 
                 ArticulationDrive d = ab.xDrive;
@@ -300,6 +333,7 @@ public class LimoDriveController : MonoBehaviour
                 d.damping = driveDamping;
                 d.forceLimit = driveForceLimit;
                 d.targetVelocity = 0f;
+
                 ab.xDrive = d;
 
                 driveWheels.Add(new DriveWheel
@@ -311,49 +345,10 @@ public class LimoDriveController : MonoBehaviour
                         ? Mathf.Sign(dotRight)
                         : 1f
                 });
-
-                Debug.Log(
-                    $"[LIMO] Roue : {ab.name} " +
-                    $"({(left ? "gauche" : "droite")})"
-                );
             }
         }
 
         ackermannMode = steerHinges.Count > 0;
-
-        Debug.Log(
-            ackermannMode
-            ? $"[LIMO] ACKERMANN : {steerHinges.Count} direction(s), " +
-              $"{driveWheels.Count} roue(s)."
-            : $"[LIMO] SKID-STEER : {driveWheels.Count} roue(s)."
-        );
-
-        if (driveWheels.Count == 0)
-        {
-            Debug.LogError(
-                "[LIMO] Aucune roue motrice détectée. " +
-                "Vérifie les noms des articulations."
-            );
-        }
-
-        if (!ackermannMode)
-        {
-            int leftCount = 0;
-            int rightCount = 0;
-
-            foreach (DriveWheel w in driveWheels)
-            {
-                if (w.left) leftCount++;
-                else rightCount++;
-            }
-
-            if (leftCount == 0 || rightCount == 0)
-            {
-                Debug.LogError(
-                    "[LIMO] Mauvaise classification gauche/droite."
-                );
-            }
-        }
 
         foreach (Collider c in GetLimoColliders())
         {
@@ -389,9 +384,15 @@ public class LimoDriveController : MonoBehaviour
         if (applyWheelFriction)
             ConfigureWheelFriction();
 
+        if (ignoreArmLimoCollisions)
+            IgnoreMyCobotLimoCollisions();
+
+        StopLimo();
+
         Debug.Log(
-            "[LIMO] Initialisation terminée. " +
-            "Les articulations du MyCobot sont exclues."
+            $"[LIMO] Initialisation terminee : " +
+            $"{driveWheels.Count} roues, " +
+            $"{steerHinges.Count} directions."
         );
     }
 
@@ -404,6 +405,74 @@ public class LimoDriveController : MonoBehaviour
             return false;
 
         return SearchRoot.InverseTransformPoint(joint.position).x < 0f;
+    }
+
+    private void IgnoreMyCobotLimoCollisions()
+    {
+        if (excludeFromLimoControl == null)
+            return;
+
+        Collider[] armColliders =
+            excludeFromLimoControl.GetComponentsInChildren<Collider>(true);
+
+        Collider[] limoColliders = GetLimoColliders();
+
+        int ignored = 0;
+
+        foreach (Collider armCol in armColliders)
+        {
+            if (armCol == null)
+                continue;
+
+            foreach (Collider limoCol in limoColliders)
+            {
+                if (limoCol == null || limoCol == armCol)
+                    continue;
+
+                Physics.IgnoreCollision(armCol, limoCol, true);
+                ignored++;
+            }
+        }
+
+        Debug.Log(
+            "[LIMO] Collisions bras/LIMO ignorees : " + ignored
+        );
+    }
+
+    private void StopLimo()
+    {
+        curV = 0f;
+        curW = 0f;
+
+        foreach (DriveWheel wheel in driveWheels)
+        {
+            if (wheel.body == null)
+                continue;
+
+            ArticulationDrive d = wheel.body.xDrive;
+            d.targetVelocity = 0f;
+            wheel.body.xDrive = d;
+
+            wheel.target = 0f;
+        }
+
+        foreach (SteerHinge hinge in steerHinges)
+        {
+            if (hinge.body == null)
+                continue;
+
+            float angle =
+                hinge.body.jointPosition.dofCount > 0
+                    ? hinge.body.jointPosition[0] * Mathf.Rad2Deg
+                    : hinge.currentTarget;
+
+            hinge.currentTarget = angle;
+            hinge.target = angle;
+
+            ArticulationDrive d = hinge.body.xDrive;
+            d.target = angle;
+            hinge.body.xDrive = d;
+        }
     }
 
     private void MeasureWheelRadius()
@@ -433,10 +502,7 @@ public class LimoDriveController : MonoBehaviour
         if (count > 0)
         {
             wheelRadius = sum / count;
-
-            Debug.Log(
-                $"[LIMO] Rayon mesuré : {wheelRadius:F4} m"
-            );
+            Debug.Log($"[LIMO] Rayon mesure : {wheelRadius:F4} m");
         }
     }
 
@@ -451,6 +517,9 @@ public class LimoDriveController : MonoBehaviour
 
         foreach (DriveWheel wheel in driveWheels)
         {
+            if (wheel.cols == null)
+                continue;
+
             foreach (Collider col in wheel.cols)
             {
                 if (col != null)
@@ -464,26 +533,20 @@ public class LimoDriveController : MonoBehaviour
 
     private void FixedUpdate()
     {
-        float v;
-        float w;
+        if (!initialized || rootBody == null)
+            return;
 
-        if (autoTestTurn)
-        {
-            v = 0f;
-            w = 1f;
-        }
-        else if (autoTestForward)
-        {
-            v = 0.3f;
-            w = 0f;
-        }
-        else if (useKeyboard)
+        float v = 0f;
+        float w = 0f;
+
+        if (useKeyboard)
         {
             ReadKeyboard(out v, out w);
 
             float rawW = w;
 
             v *= maxLinearSpeed;
+
             w = ackermannMode
                 ? rawW
                 : rawW * maxAngularSpeed;
@@ -497,10 +560,10 @@ public class LimoDriveController : MonoBehaviour
         curV = v;
         curW = w;
 
-        if (rootBody != null &&
-            (Mathf.Abs(v) > 0.001f || Mathf.Abs(w) > 0.001f))
+        if (Mathf.Abs(v) < 0.001f &&
+            Mathf.Abs(w) < 0.001f)
         {
-            rootBody.WakeUp();
+            StopWheelMotors();
         }
 
         float forwardSign = flipForward ? -1f : 1f;
@@ -511,17 +574,23 @@ public class LimoDriveController : MonoBehaviour
 
             foreach (SteerHinge hinge in steerHinges)
             {
-                hinge.target =
-                    hinge.sign *
-                    steerSign *
-                    w *
-                    maxSteerAngleDeg;
+                if (hinge.body == null)
+                    continue;
 
-                hinge.currentTarget = Mathf.MoveTowards(
-                    hinge.currentTarget,
-                    hinge.target,
-                    steerRateDegPerSec * Time.fixedDeltaTime
-                );
+                if (Mathf.Abs(w) > 0.001f)
+                {
+                    hinge.target =
+                        hinge.sign *
+                        steerSign *
+                        w *
+                        maxSteerAngleDeg;
+
+                    hinge.currentTarget = Mathf.MoveTowards(
+                        hinge.currentTarget,
+                        hinge.target,
+                        steerRateDegPerSec * Time.fixedDeltaTime
+                    );
+                }
 
                 ArticulationDrive d = hinge.body.xDrive;
                 d.target = hinge.currentTarget;
@@ -530,6 +599,9 @@ public class LimoDriveController : MonoBehaviour
 
             foreach (DriveWheel wheel in driveWheels)
             {
+                if (wheel.body == null)
+                    continue;
+
                 float direction = wheel.left
                     ? (invertLeft ? -1f : 1f)
                     : (invertRight ? -1f : 1f);
@@ -553,6 +625,9 @@ public class LimoDriveController : MonoBehaviour
 
             foreach (DriveWheel wheel in driveWheels)
             {
+                if (wheel.body == null)
+                    continue;
+
                 float wheelSpeed = wheel.left ? vLeft : vRight;
 
                 float direction = wheel.left
@@ -571,7 +646,8 @@ public class LimoDriveController : MonoBehaviour
                 wheel.body.xDrive = d;
             }
 
-            if (turnAssist && rootBody != null)
+            if (turnAssist && rootBody != null &&
+                Mathf.Abs(w) > 0.001f)
             {
                 float direction = invertTurnAssist ? -1f : 1f;
 
@@ -588,6 +664,33 @@ public class LimoDriveController : MonoBehaviour
         }
 
         UpdateDiagnostics();
+    }
+
+    private void LateUpdate()
+{
+    if (rootBody == null)
+        return;
+
+    Debug.Log(
+        $"[LIMO TEST] Position : {rootBody.transform.position} | " +
+        $"Vitesse : {rootBody.linearVelocity} | " +
+        $"Vitesse angulaire : {rootBody.angularVelocity}"
+    );
+}
+
+    private void StopWheelMotors()
+    {
+        foreach (DriveWheel wheel in driveWheels)
+        {
+            if (wheel.body == null)
+                continue;
+
+            ArticulationDrive d = wheel.body.xDrive;
+            d.targetVelocity = 0f;
+            wheel.body.xDrive = d;
+
+            wheel.target = 0f;
+        }
     }
 
     private void UpdateDiagnostics()
@@ -640,8 +743,8 @@ public class LimoDriveController : MonoBehaviour
 
         chassisClear =
             float.IsNaN(groundY) || minY == float.MaxValue
-            ? float.NaN
-            : minY - groundY;
+                ? float.NaN
+                : minY - groundY;
     }
 
     private float GroundY(Vector3 origin)
@@ -660,6 +763,10 @@ public class LimoDriveController : MonoBehaviour
         foreach (RaycastHit hit in hits)
         {
             if (hit.collider.transform.IsChildOf(SearchRoot))
+                continue;
+
+            if (excludeFromLimoControl != null &&
+                hit.collider.transform.IsChildOf(excludeFromLimoControl))
                 continue;
 
             if (hit.distance < bestDistance)
@@ -722,6 +829,16 @@ public class LimoDriveController : MonoBehaviour
     }
 #endif
 
+    private void OnDisable()
+    {
+        StopLimo();
+    }
+
+    private void OnDestroy()
+    {
+        StopLimo();
+    }
+
     private void OnGUI()
     {
         if (!showDebugOverlay)
@@ -743,14 +860,20 @@ public class LimoDriveController : MonoBehaviour
 
         sb.AppendLine(
             $"Garde au sol : " +
-            (float.IsNaN(chassisClear) ? "?" : chassisClear.ToString("F3") + " m")
+            (float.IsNaN(chassisClear)
+                ? "?"
+                : chassisClear.ToString("F3") + " m")
         );
 
         foreach (SteerHinge hinge in steerHinges)
         {
-            float real = hinge.body.jointPosition.dofCount > 0
-                ? hinge.body.jointPosition[0] * Mathf.Rad2Deg
-                : 0f;
+            if (hinge.body == null)
+                continue;
+
+            float real =
+                hinge.body.jointPosition.dofCount > 0
+                    ? hinge.body.jointPosition[0] * Mathf.Rad2Deg
+                    : 0f;
 
             sb.AppendLine(
                 $"{hinge.body.name} cible {hinge.target:F1}° | réel {real:F1}°"
@@ -759,24 +882,16 @@ public class LimoDriveController : MonoBehaviour
 
         foreach (DriveWheel wheel in driveWheels)
         {
-            float real = wheel.body.jointVelocity.dofCount > 0
-                ? wheel.body.jointVelocity[0] * Mathf.Rad2Deg
-                : 0f;
+            if (wheel.body == null)
+                continue;
+
+            float real =
+                wheel.body.jointVelocity.dofCount > 0
+                    ? wheel.body.jointVelocity[0] * Mathf.Rad2Deg
+                    : 0f;
 
             sb.AppendLine(
                 $"{wheel.body.name} cible {wheel.target:F1} | réel {real:F1} °/s"
-            );
-        }
-
-        if (!float.IsNaN(chassisClear) && chassisClear < 0.003f)
-            sb.AppendLine("ATTENTION : le châssis touche le sol.");
-
-        if (ackermannMode &&
-            Mathf.Abs(curW) > 0.05f &&
-            Mathf.Abs(curV) < 0.05f)
-        {
-            sb.AppendLine(
-                "NOTE : en Ackermann, avance pour effectuer le virage."
             );
         }
 
