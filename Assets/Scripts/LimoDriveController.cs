@@ -49,12 +49,6 @@ public class LimoDriveController : MonoBehaviour
     public float wheelFriction = 1.5f;
     public Collider ground;
 
-    [Header("SKID STEER")]
-    public bool turnAssist = true;
-    [Range(1f, 30f)]
-    public float turnAssistStrength = 12f;
-    public bool invertTurnAssist = false;
-
     [Header("CORRECTIONS DE SENS")]
     public bool flipForward;
     public bool invertLeft;
@@ -577,20 +571,12 @@ private class DriveWheel
                 if (hinge.body == null)
                     continue;
 
-                if (Mathf.Abs(w) > 0.001f)
-                {
-                    hinge.target =
-                        hinge.sign *
-                        steerSign *
-                        w *
-                        maxSteerAngleDeg;
-
-                    hinge.currentTarget = Mathf.MoveTowards(
-                        hinge.currentTarget,
-                        hinge.target,
-                        steerRateDegPerSec * Time.fixedDeltaTime
-                    );
-                }
+                hinge.target = hinge.sign * steerSign * w * maxSteerAngleDeg;
+                hinge.currentTarget = Mathf.MoveTowards(
+                    hinge.currentTarget,
+                    hinge.target,
+                    steerRateDegPerSec * Time.fixedDeltaTime
+                );
 
                 ArticulationDrive d = hinge.body.xDrive;
                 d.target = hinge.currentTarget;
@@ -620,15 +606,13 @@ private class DriveWheel
         }
         else
         {
-            float vLeft = v - w * trackWidth * 0.5f;
-            float vRight = v + w * trackWidth * 0.5f;
-
             foreach (DriveWheel wheel in driveWheels)
             {
                 if (wheel.body == null)
                     continue;
 
-                float wheelSpeed = wheel.left ? vLeft : vRight;
+                // Le clavier Unity donne w positif à droite, le lacet ROS positif à gauche.
+                float wheelSpeed = LimoWheelKinematics.Travel(v * forwardSign, -w, trackWidth, wheel.left);
 
                 float direction = wheel.left
                     ? (invertLeft ? -1f : 1f)
@@ -637,29 +621,12 @@ private class DriveWheel
                 wheel.target =
                     wheel.sign *
                     direction *
-                    forwardSign *
                     wheelSpeed / Mathf.Max(wheelRadius, 0.001f) *
                     Mathf.Rad2Deg;
 
                 ArticulationDrive d = wheel.body.xDrive;
                 d.targetVelocity = wheel.target;
                 wheel.body.xDrive = d;
-            }
-
-            if (turnAssist && rootBody != null &&
-                Mathf.Abs(w) > 0.001f)
-            {
-                float direction = invertTurnAssist ? -1f : 1f;
-
-                Vector3 av = rootBody.angularVelocity;
-
-                av.y = Mathf.Lerp(
-                    av.y,
-                    direction * w,
-                    Time.fixedDeltaTime * turnAssistStrength
-                );
-
-                rootBody.angularVelocity = av;
             }
         }
 
@@ -905,6 +872,28 @@ private class DriveWheel
         GUI.Label(
             new Rect(20, 30, 660, 18 * lines),
             sb.ToString()
+        );
+    }
+}
+
+internal static class LimoWheelKinematics
+{
+    internal static float Travel(float forward, float rosYaw, float track, bool isLeft)
+    {
+        float turn = rosYaw * track * 0.5f;
+        return isLeft ? forward - turn : forward + turn;
+    }
+
+    internal static Vector2 WorldDisplacement(double forward, double left, double yaw, double yawDelta)
+    {
+        double halfTurn = yawDelta * 0.5;
+        double arc = System.Math.Abs(halfTurn) < 1e-8 ? 1.0 : System.Math.Sin(halfTurn) / halfTurn;
+        double middleYaw = yaw + halfTurn;
+        double cosine = System.Math.Cos(middleYaw);
+        double sine = System.Math.Sin(middleYaw);
+        return new Vector2(
+            (float)(arc * (cosine * forward - sine * left)),
+            (float)(arc * (sine * forward + cosine * left))
         );
     }
 }

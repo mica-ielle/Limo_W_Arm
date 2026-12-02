@@ -9,13 +9,16 @@ using RosMessageTypes.Sensor;
 
 public class RosLimoBidirectional : MonoBehaviour
 {
+    public enum YawMode { Automatic, OdometryOrientation, AngularVelocity }
+
     // =====================================================
     // ROS
     // =====================================================
 
     [Header("ROS - LIMO")]
     public string cmdVelTopic = "/cmd_vel";
-    public string odomTopic = "/wheel/odom";
+    public string odomTopic = "/odom";
+    public string fallbackOdomTopic = "/wheel/odom";
 
     [Header("ROS - MYCOBOT")]
     public string getCoordsService = "/get_coords";
@@ -49,6 +52,11 @@ public class RosLimoBidirectional : MonoBehaviour
     [Header("LIMO - SYNCHRONISATION")]
     public float positionScale = 1f;
     public bool invertYaw = false;
+    [Tooltip("À activer si le pilote fournit des vitesses valides et une pose inutilisable.")]
+    public bool integrateOdometryTwist = true;
+    public YawMode yawMode = YawMode.Automatic;
+    [Tooltip("Gyroscope de secours. Laisser vide si le repère du capteur n'est pas aligné sur le châssis.")]
+    public string imuTopic = "/imu";
 
     public bool smoothMotion = false;
     [Min(0.1f)] public float positionLerpSpeed = 12f;
@@ -65,6 +73,30 @@ public class RosLimoBidirectional : MonoBehaviour
 
     private Vector3 latestRosPosition;
     private float latestRosYaw;
+    private double lastTwistStamp = double.NaN;
+    private Vector2 integratedPosition;
+    private float integratedYaw;
+    private float lastOdomTime;
+    private WheelRoll[] wheelRolls;
+
+    private sealed class WheelRoll
+    {
+        public ArticulationBody Body;
+        public bool IsLeft;
+        public bool IsFront;
+        public float Direction;
+        public float Angle;
+    }
+    private bool warnedAboutOdometry;
+    private string activeOdomTopic;
+    private readonly YawTracker yawTracker = new YawTracker();
+    private double imuYawRate;
+    private double imuReceivedAt = double.NegativeInfinity;
+    private float receivedPoseYaw = float.NaN;
+    private double usedYawRate;
+    private double usedForwardSpeed;
+    private string yawSource = "Odométrie";
+    private bool reportedYawFallback;
 
     private bool receivedFirstOdom;
     private bool hasPendingPose;
@@ -75,6 +107,15 @@ public class RosLimoBidirectional : MonoBehaviour
     [Header("LIMO - COMMANDES")]
     public float linearSpeed = 0.5f;
     public float angularSpeed = 1f;
+    public bool enableMecanumStrafe;
+    [Min(0f)] public float lateralSpeed = 0.3f;
+    [Min(0.001f)] public float wheelTrack = 0.13f;
+    [Min(0.001f)] public float wheelRadius = 0.045f;
+    [Min(0.001f)] public float wheelbase = 0.20f;
+
+    [Header("ODOMÉTRIE DES ROUES")]
+    [Min(0f)] public float linearDeadband = 0.01f;
+    [Min(0f)] public float angularDeadband = 0.025f;
 
     // =====================================================
     // MYCOBOT
@@ -164,6 +205,8 @@ public class RosLimoBidirectional : MonoBehaviour
     private void Start()
     {
         InitializeLimo();
+        if (integrateOdometryTwist)
+            InitializeWheels();
         InitializeArm();
 
         ros = ROSConnection.GetOrCreateInstance();
@@ -175,10 +218,16 @@ public class RosLimoBidirectional : MonoBehaviour
             return;
         }
 
-        ros.Subscribe<OdometryMsg>(
-            odomTopic,
-            ReceiveOdometry
-        );
+        string primaryTopic = odomTopic;
+        string secondaryTopic = fallbackOdomTopic;
+        if (!string.IsNullOrWhiteSpace(primaryTopic))
+            ros.Subscribe<OdometryMsg>(primaryTopic, message => ReceiveOdometry(message, primaryTopic));
+        if (!string.IsNullOrWhiteSpace(secondaryTopic) && secondaryTopic != primaryTopic)
+            ros.Subscribe<OdometryMsg>(secondaryTopic, message => ReceiveOdometry(message, secondaryTopic));
+        lastOdomTime = Time.unscaledTime;
+
+        if (!integrateOdometryTwist && yawMode != YawMode.OdometryOrientation && !string.IsNullOrWhiteSpace(imuTopic))
+            ros.Subscribe<ImuMsg>(imuTopic, ReceiveImu);
 
         ros.RegisterPublisher<TwistMsg>(cmdVelTopic);
 
@@ -271,6 +320,70 @@ public class RosLimoBidirectional : MonoBehaviour
         );
     }
 
+    private void InitializeWheels()
+    {
+        var wheels = new System.Collections.Generic.List<WheelRoll>(4);
+        foreach (var body in limoRoot.GetComponentsInChildren<ArticulationBody>())
+        {
+            bool isLeft = body.name == "front_left_wheel_link" || body.name == "rear_left_wheel_link";
+            bool isRight = body.name == "front_right_wheel_link" || body.name == "rear_right_wheel_link";
+            if ((!isLeft && !isRight) || body.jointType != ArticulationJointType.RevoluteJoint)
+                continue;
+
+            Vector3 axis = body.transform.rotation * body.anchorRotation * Vector3.right;
+            float alignment = Vector3.Dot(axis, limoRoot.right);
+            if (Mathf.Abs(alignment) < 0.9f)
+            {
+                Debug.LogWarning($"[LIMO] Axe de roue inattendu pour {body.name}.", body);
+                continue;
+            }
+
+            wheels.Add(new WheelRoll
+            {
+                Body = body,
+                IsLeft = isLeft,
+                IsFront = body.name.StartsWith("front_", StringComparison.Ordinal),
+                Direction = Mathf.Sign(alignment),
+                Angle = body.jointPosition.dofCount == 1 ? body.jointPosition[0] : 0f
+            });
+        }
+        wheelRolls = wheels.ToArray();
+        if (wheelRolls.Length != 4)
+            Debug.LogWarning($"[LIMO] {wheelRolls.Length}/4 roues du châssis trouvées.", this);
+    }
+
+    private void AccumulateWheelRotation(float forward, float left, float yaw)
+    {
+        if (wheelRolls == null)
+            return;
+
+        float radius = Mathf.Max(wheelRadius, 0.001f);
+        float effectiveTrack = enableMecanumStrafe ? wheelTrack + wheelbase : wheelTrack;
+        foreach (WheelRoll wheel in wheelRolls)
+        {
+            float travel = LimoWheelKinematics.Travel(forward, yaw, effectiveTrack, wheel.IsLeft);
+            // Rouleaux Mecanum en X : les diagonales ont la même contribution latérale.
+            if (enableMecanumStrafe)
+                travel += wheel.IsLeft == wheel.IsFront ? -left : left;
+            wheel.Angle = (float)Math.IEEERemainder(wheel.Angle + wheel.Direction * travel / radius, 2.0 * Math.PI);
+        }
+    }
+
+    private void ApplyWheelRotation()
+    {
+        if (wheelRolls == null)
+            return;
+
+        foreach (WheelRoll wheel in wheelRolls)
+        {
+            if (wheel.Body != null && wheel.Body.jointPosition.dofCount == 1)
+            {
+                wheel.Body.jointPosition = new ArticulationReducedSpace(wheel.Angle);
+                wheel.Body.jointVelocity = new ArticulationReducedSpace(0f);
+            }
+        }
+    }
+
     // =====================================================
     // INITIALISATION MYCOBOT
     // =====================================================
@@ -331,30 +444,34 @@ public class RosLimoBidirectional : MonoBehaviour
     // RECEPTION ODOMETRIE
     // =====================================================
 
-    private void ReceiveOdometry(OdometryMsg msg)
+    private void ReceiveOdometry(OdometryMsg msg, string topic)
     {
-        if (msg == null)
+        if (!isActiveAndEnabled || msg == null ||
+            (activeOdomTopic != null && activeOdomTopic != topic))
             return;
 
-        Vector3 rosPosition = new Vector3(
-            (float)msg.pose.pose.position.x,
-            (float)msg.pose.pose.position.y,
-            (float)msg.pose.pose.position.z
-        );
+        Vector3 rosPosition;
+        float rosYaw;
+        if (integrateOdometryTwist)
+        {
+            if (!TryIntegrateTwist(msg, out rosPosition, out rosYaw))
+                return;
+        }
+        else if (!TryReadPose(msg, out rosPosition, out rosYaw))
+        {
+            return;
+        }
 
-        double qx = msg.pose.pose.orientation.x;
-        double qy = msg.pose.pose.orientation.y;
-        double qz = msg.pose.pose.orientation.z;
-        double qw = msg.pose.pose.orientation.w;
-
-        double sinYaw = 2.0 * (qw * qz + qx * qy);
-        double cosYaw = 1.0 - 2.0 * (qy * qy + qz * qz);
-
-        float rosYaw = (float)Math.Atan2(sinYaw, cosYaw);
+        activeOdomTopic = topic;
+        if (!integrateOdometryTwist)
+            rosYaw = ResolveYaw(msg, rosYaw);
+        else
+            yawSource = "Vitesses des roues";
 
         latestRosPosition = rosPosition;
         latestRosYaw = rosYaw;
-
+        lastOdomTime = Time.unscaledTime;
+        warnedAboutOdometry = false;
         odomMessageCount++;
 
         if (!receivedFirstOdom)
@@ -368,7 +485,7 @@ public class RosLimoBidirectional : MonoBehaviour
             targetUnityRotation = initialUnityRotation;
 
             Debug.Log(
-                "[LIMO] Référence initiale enregistrée. " +
+                $"[LIMO] Référence initiale enregistrée sur {activeOdomTopic}. " +
                 $"ROS X={rosPosition.x:F3}, " +
                 $"Y={rosPosition.y:F3}, " +
                 $"Yaw={rosYaw * Mathf.Rad2Deg:F2}°"
@@ -377,36 +494,9 @@ public class RosLimoBidirectional : MonoBehaviour
             return;
         }
 
-        // -------------------------------------------------
-        // 1. DEPLACEMENT DANS LE REPERE ODOM INITIAL
-        // -------------------------------------------------
-
-        float dx = rosPosition.x - initialRosPosition.x;
-        float dy = rosPosition.y - initialRosPosition.y;
-
-        // On ramène le déplacement dans le repère initial
-        // du robot, en tenant compte de son orientation initiale.
-        float c = Mathf.Cos(initialRosYaw);
-        float s = Mathf.Sin(initialRosYaw);
-
-        float localForward = dx * c + dy * s;
-        float localLeft = -dx * s + dy * c;
-
-        // ROS : X avant, Y gauche
-        // Unity : Z avant, X droite
-        Vector3 unityDelta = new Vector3(
-            -localLeft,
-            0f,
-            localForward
-        );
-
-        targetUnityPosition =
-            initialUnityPosition +
+        Vector3 unityDelta = ToUnityPlanarDelta(rosPosition - initialRosPosition, initialRosYaw);
+        targetUnityPosition = initialUnityPosition +
             initialUnityRotation * (unityDelta * positionScale);
-
-        // -------------------------------------------------
-        // 2. ROTATION ROS -> UNITY
-        // -------------------------------------------------
 
         float deltaYaw = Mathf.DeltaAngle(
             initialRosYaw * Mathf.Rad2Deg,
@@ -425,13 +515,233 @@ public class RosLimoBidirectional : MonoBehaviour
         {
             Debug.Log(
                 "[LIMO ODOM] " +
-                $"ROS dx={dx:F3}, dy={dy:F3} | " +
-                $"Avant={localForward:F3}, Gauche={localLeft:F3} | " +
+                $"Avant={unityDelta.z:F3}, Gauche={-unityDelta.x:F3} | " +
                 $"Yaw ROS={rosYaw * Mathf.Rad2Deg:F2}° | " +
                 $"Delta Unity={unityYaw:F2}°"
             );
         }
     }
+
+    internal static Vector3 ToUnityPlanarDelta(Vector3 rosDelta, float initialYaw)
+    {
+        float cosine = (float)Math.Cos(initialYaw);
+        float sine = (float)Math.Sin(initialYaw);
+        // ROS : X en avant, Y à gauche. Unity : Z en avant, X à droite.
+        return new Vector3(
+            sine * rosDelta.x - cosine * rosDelta.y,
+            0f,
+            cosine * rosDelta.x + sine * rosDelta.y
+        );
+    }
+
+    private static bool TryReadPose(OdometryMsg msg, out Vector3 position, out float yaw)
+    {
+        position = default;
+        yaw = 0f;
+        var pose = msg.pose?.pose;
+        if (pose?.position == null)
+            return false;
+
+        position = new Vector3((float)pose.position.x, (float)pose.position.y, 0f);
+        if (!float.IsFinite(position.x) || !float.IsFinite(position.y))
+            return false;
+
+        // Un quaternion invalide ne doit pas bloquer une translation valide.
+        yaw = float.NaN;
+        var q = pose.orientation;
+        if (q != null)
+        {
+            double norm = q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w;
+            if (double.IsFinite(norm) && norm > 1e-12)
+            {
+                yaw = (float)Math.Atan2(
+                    2.0 * (q.w * q.z + q.x * q.y),
+                    norm - 2.0 * (q.y * q.y + q.z * q.z)
+                );
+            }
+        }
+        return true;
+    }
+
+    private void ReceiveImu(ImuMsg imu)
+    {
+        if (!isActiveAndEnabled || imu?.angular_velocity == null ||
+            (imu.angular_velocity_covariance?.Length > 0 && imu.angular_velocity_covariance[0] == -1) ||
+            !double.IsFinite(imu.angular_velocity.z))
+            return;
+
+        imuYawRate = imu.angular_velocity.z;
+        imuReceivedAt = Time.realtimeSinceStartupAsDouble;
+    }
+
+    private float ResolveYaw(OdometryMsg msg, float poseYaw)
+    {
+        double now = Time.realtimeSinceStartupAsDouble;
+        double rate = msg.twist?.twist?.angular?.z ?? 0.0;
+        bool useImu = Math.Abs(rate) < YawTracker.MinAngularRate || !double.IsFinite(rate);
+        useImu &= now - imuReceivedAt <= 0.25;
+        if (useImu)
+            rate = imuYawRate;
+
+        receivedPoseYaw = poseYaw;
+        usedYawRate = double.IsFinite(rate) ? rate : 0.0;
+        double time = TryGetStamp(msg, out double stamp) ? stamp : now;
+        float heading = yawTracker.Update(poseYaw, usedYawRate, time, yawMode);
+        if (yawTracker.UsingRate && Math.Abs(usedYawRate) >= YawTracker.MinAngularRate)
+        {
+            yawSource = useImu ? "Gyroscope IMU" : "Vitesse odométrique";
+            if (!reportedYawFallback && yawMode == YawMode.Automatic)
+            {
+                Debug.Log($"[LIMO] Rotation mesurée par {yawSource} car le cap sur {activeOdomTopic} est figé ou invalide.", this);
+                reportedYawFallback = true;
+            }
+        }
+        else if (!yawTracker.UsingRate)
+        {
+            yawSource = "Orientation odométrique";
+        }
+        return heading;
+    }
+
+    private static bool TryGetStamp(OdometryMsg msg, out double time)
+    {
+        time = 0.0;
+        var stamp = msg.header?.stamp;
+        if (stamp == null || stamp.nanosec >= 1000000000 ||
+            (stamp.sec == 0 && stamp.nanosec == 0))
+            return false;
+
+        time = stamp.sec + stamp.nanosec * 1e-9;
+        return true;
+    }
+
+    internal sealed class YawTracker
+    {
+        internal const double MinAngularRate = 0.02; // rad/s, filtre le bruit au repos
+        private const double MinPoseDelta = 0.00005; // rad
+        private const double MaxSampleGap = 0.5; // s
+        private const double ConfirmationTime = 0.15; // s
+        private const double ConfirmationAngle = 0.007; // rad
+
+        private double lastTime = double.NaN;
+        private double lastPoseYaw = double.NaN;
+        private double heading;
+        private double pendingAngle;
+        private double pendingTime;
+        internal bool UsingRate { get; private set; }
+
+        internal float Update(double poseYaw, double rate, double time, YawMode mode)
+        {
+            bool validPose = double.IsFinite(poseYaw);
+            if (double.IsNaN(lastTime))
+                heading = validPose ? poseYaw : 0.0;
+
+            double dt = time - lastTime;
+            if (dt == 0.0 || (dt < 0.0 && dt > -MaxSampleGap))
+                return (float)heading;
+
+            lastTime = time;
+            double poseDelta = validPose && double.IsFinite(lastPoseYaw)
+                ? Wrap(poseYaw - lastPoseYaw)
+                : 0.0;
+            // Une variation plus petite que la tolérance reste cumulée dans l'écart de pose.
+            if (!validPose || !double.IsFinite(lastPoseYaw) || Math.Abs(poseDelta) >= MinPoseDelta)
+                lastPoseYaw = poseYaw;
+
+            if (mode == YawMode.OdometryOrientation)
+            {
+                UsingRate = false;
+                if (validPose)
+                    heading = poseYaw;
+                return (float)heading;
+            }
+
+            bool poseMoved = Math.Abs(poseDelta) >= MinPoseDelta;
+            if (mode == YawMode.Automatic && poseMoved)
+            {
+                // Le premier saut peut rattraper une rotation déjà intégrée.
+                if (!UsingRate)
+                    heading = Wrap(heading + poseDelta);
+                UsingRate = false;
+                pendingAngle = pendingTime = 0.0;
+                return (float)heading;
+            }
+
+            if (!(dt > 0.0 && dt <= MaxSampleGap) ||
+                !double.IsFinite(rate) || Math.Abs(rate) < MinAngularRate)
+            {
+                pendingAngle = pendingTime = 0.0;
+                return (float)heading;
+            }
+
+            double delta = rate * dt;
+            if (UsingRate || mode == YawMode.AngularVelocity || !validPose)
+            {
+                UsingRate = true;
+                heading = Wrap(heading + delta);
+            }
+            else
+            {
+                if (pendingAngle != 0.0 && Math.Sign(pendingAngle) != Math.Sign(delta))
+                    pendingAngle = pendingTime = 0.0;
+
+                pendingAngle += delta;
+                pendingTime += dt;
+                if (pendingTime >= ConfirmationTime && Math.Abs(pendingAngle) >= ConfirmationAngle)
+                {
+                    UsingRate = true;
+                    heading = Wrap(heading + pendingAngle);
+                    pendingAngle = pendingTime = 0.0;
+                }
+            }
+
+            return (float)heading;
+        }
+
+        private static double Wrap(double angle) => Math.IEEERemainder(angle, 2.0 * Math.PI);
+    }
+
+    private bool TryIntegrateTwist(OdometryMsg msg, out Vector3 position, out float yaw)
+    {
+        position = default;
+        yaw = 0f;
+        var twist = msg.twist?.twist;
+        if (!TryGetStamp(msg, out double time) ||
+            twist?.linear == null || twist.angular == null ||
+            !double.IsFinite(twist.linear.x) || (enableMecanumStrafe && !double.IsFinite(twist.linear.y)) ||
+            !double.IsFinite(twist.angular.z))
+            return false;
+
+        double dt = time - lastTwistStamp;
+        if (dt == 0.0 || (dt < 0.0 && dt > -0.5))
+            return false;
+
+        lastTwistStamp = time;
+        usedYawRate = AboveDeadband(twist.angular.z, angularDeadband);
+        usedForwardSpeed = AboveDeadband(twist.linear.x, linearDeadband);
+        // Saute l'intégration au démarrage ou après une coupure de flux.
+        if (dt > 0.0 && dt <= 0.5)
+        {
+            double yawDelta = usedYawRate * dt;
+            double forward = usedForwardSpeed * dt;
+            double left = enableMecanumStrafe ? AboveDeadband(twist.linear.y, linearDeadband) * dt : 0.0;
+            Vector2 displacement = LimoWheelKinematics.WorldDisplacement(forward, left, integratedYaw, yawDelta);
+            Vector2 nextPosition = integratedPosition + displacement;
+            if (!float.IsFinite(nextPosition.x) || !float.IsFinite(nextPosition.y) || !double.IsFinite(yawDelta))
+                return false;
+
+            integratedPosition = nextPosition;
+            integratedYaw = (float)Math.IEEERemainder(integratedYaw + yawDelta, 2.0 * Math.PI);
+            AccumulateWheelRotation((float)forward, (float)left, (float)yawDelta);
+        }
+
+        position = new Vector3(integratedPosition.x, integratedPosition.y, 0f);
+        yaw = integratedYaw;
+        return true;
+    }
+
+    private static double AboveDeadband(double velocity, float threshold)
+        => Math.Abs(velocity) < threshold ? 0.0 : velocity;
 
     // =====================================================
     // APPLICATION DE LA POSE
@@ -441,6 +751,9 @@ public class RosLimoBidirectional : MonoBehaviour
     {
         if (!receivedFirstOdom || !hasPendingPose || limoRoot == null)
             return;
+
+        if (!smoothMotion)
+            hasPendingPose = false;
 
         Vector3 nextPosition;
         Quaternion nextRotation;
@@ -487,6 +800,8 @@ public class RosLimoBidirectional : MonoBehaviour
                 nextRotation
             );
         }
+
+        ApplyWheelRotation();
     }
 
     // =====================================================
@@ -497,22 +812,38 @@ public class RosLimoBidirectional : MonoBehaviour
     {
         float linear = 0f;
         float angular = 0f;
+        float lateral = 0f;
 
         if (Input.GetKey(KeyCode.Z) || Input.GetKey(KeyCode.W))
-            linear = linearSpeed;
+            linear += linearSpeed;
 
         if (Input.GetKey(KeyCode.S))
-            linear = -linearSpeed;
+            linear -= linearSpeed;
 
         if (Input.GetKey(KeyCode.Q) || Input.GetKey(KeyCode.A))
-            angular = angularSpeed;
+            angular += angularSpeed;
 
         if (Input.GetKey(KeyCode.D))
-            angular = -angularSpeed;
+            angular -= angularSpeed;
+
+        if (enableMecanumStrafe)
+        {
+            if (Input.GetKey(KeyCode.LeftArrow))
+                lateral += lateralSpeed;
+            if (Input.GetKey(KeyCode.RightArrow))
+                lateral -= lateralSpeed;
+        }
+
+        if (linear == 0f && lateral == 0f && angular == 0f)
+        {
+            if (limoCommandWasSent)
+                StopLimo();
+            return;
+        }
 
         TwistMsg command = new TwistMsg();
-
         command.linear.x = linear;
+        command.linear.y = lateral;
         command.angular.z = angular;
 
         ros.Publish(cmdVelTopic, command);
@@ -853,7 +1184,7 @@ public class RosLimoBidirectional : MonoBehaviour
 
     public void StopLimo()
     {
-        if (ros == null || !enableUnityToRobot)
+        if (ros == null || (!enableUnityToRobot && !limoCommandWasSent))
             return;
 
         ros.Publish(cmdVelTopic, new TwistMsg());
@@ -871,14 +1202,13 @@ public class RosLimoBidirectional : MonoBehaviour
         if (ros == null)
             return;
 
-        if (enableUnityToRobot)
-        {
-            if (enableLimoKeyboard)
-                HandleLimoKeyboard();
+        if (enableUnityToRobot && enableLimoKeyboard)
+            HandleLimoKeyboard();
+        else if (limoCommandWasSent)
+            StopLimo();
 
-            if (enableArmKeyboard)
-                HandleMyCobotKeyboard();
-        }
+        if (enableUnityToRobot && enableArmKeyboard)
+            HandleMyCobotKeyboard();
 
         if (autoReadCoords && Time.time >= nextCoordReadTime)
         {
@@ -892,13 +1222,14 @@ public class RosLimoBidirectional : MonoBehaviour
         {
             nextOdomLogTime = Time.time + 2f;
 
-            if (odomMessageCount == 0)
+            if (Time.unscaledTime - lastOdomTime >= 2f && !warnedAboutOdometry)
             {
-                Debug.LogWarning(
-                    "[LIMO] Aucun message reçu sur " + odomTopic
-                );
+                string expectedTopic = activeOdomTopic ??
+                    (string.IsNullOrWhiteSpace(fallbackOdomTopic) ? odomTopic : $"{odomTopic} ou {fallbackOdomTopic}");
+                Debug.LogWarning($"[LIMO] Aucune odométrie exploitable depuis 2 s sur {expectedTopic}.", this);
+                warnedAboutOdometry = true;
             }
-            else if (showDebugLogs)
+            else if (showDebugLogs && !warnedAboutOdometry && odomMessageCount > 0)
             {
                 Debug.Log(
                     $"[LIMO] Odom messages={odomMessageCount} | " +
@@ -930,7 +1261,7 @@ public class RosLimoBidirectional : MonoBehaviour
             "Etat : " + (receivedFirstOdom ? "REÇUE" : "EN ATTENTE")
         );
 
-        GUILayout.Label("Topic : " + odomTopic);
+        GUILayout.Label("Topic : " + (activeOdomTopic ?? odomTopic));
         GUILayout.Label("Messages : " + odomMessageCount);
 
         GUILayout.Label(
@@ -939,8 +1270,18 @@ public class RosLimoBidirectional : MonoBehaviour
         );
 
         GUILayout.Label(
-            $"ROS Yaw={latestRosYaw * Mathf.Rad2Deg:F2}°"
+            $"Cap simulé : {latestRosYaw * Mathf.Rad2Deg:F1}°"
         );
+        if (integrateOdometryTwist)
+        {
+            GUILayout.Label($"Vx : {usedForwardSpeed:F2} m/s | ωz : {usedYawRate:F2} rad/s");
+        }
+        else
+        {
+            string pose = float.IsFinite(receivedPoseYaw) ? $"{receivedPoseYaw * Mathf.Rad2Deg:F1}°" : "indisponible";
+            GUILayout.Label($"Cap odom : {pose} | ωz : {usedYawRate:F2} rad/s");
+            GUILayout.Label("Source du cap : " + yawSource);
+        }
 
         GUILayout.Space(12);
 
@@ -972,9 +1313,7 @@ public class RosLimoBidirectional : MonoBehaviour
 
     private void OnDisable()
     {
-        if (publishStopOnDisable &&
-            limoCommandWasSent &&
-            enableUnityToRobot)
+        if (publishStopOnDisable && limoCommandWasSent)
         {
             StopLimo();
         }
@@ -982,9 +1321,7 @@ public class RosLimoBidirectional : MonoBehaviour
 
     private void OnDestroy()
     {
-        if (publishStopOnDisable &&
-            limoCommandWasSent &&
-            enableUnityToRobot)
+        if (publishStopOnDisable && limoCommandWasSent)
         {
             StopLimo();
         }
