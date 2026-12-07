@@ -7272,12 +7272,12 @@ Transform:
   m_GameObject: {fileID: 264901539}
   serializedVersion: 2
   m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
-  m_LocalPosition: {x: 0, y: 0, z: 0}
+  m_LocalPosition: {x: 0, y: -0.15, z: 0}
   m_LocalScale: {x: 1, y: 1, z: 1}
   m_ConstrainProportionsScale: 0
   m_Children:
   - {fileID: 1530042638}
-  m_Father: {fileID: 1949460964}
+  m_Father: {fileID: 599209388}
   m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
 --- !u!1001 &266447483
 PrefabInstance:
@@ -12778,13 +12778,14 @@ MonoBehaviour:
   m_PrefabInstance: {fileID: 0}
   m_PrefabAsset: {fileID: 0}
   m_GameObject: {fileID: 482665472}
-  m_Enabled: 0
+  m_Enabled: 1
   m_EditorHideFlags: 0
   m_Script: {fileID: 11500000, guid: fe85f84d2bafdf347984afe77404759a, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::RosLimoBidirectional
   cmdVelTopic: /cmd_vel
-  odomTopic: /wheel/odom
+  odomTopic: /odom
+  fallbackOdomTopic: /wheel/odom
   getCoordsService: /get_coords
   setAnglesService: /set_angles
   setCoordsService: /set_coords
@@ -12798,11 +12799,19 @@ MonoBehaviour:
   limoRootBody: {fileID: 599209390}
   positionScale: 1
   invertYaw: 0
-  smoothMotion: 1
+  integrateOdometryTwist: 1
+  smoothMotion: 0
   positionLerpSpeed: 12
   rotationLerpSpeed: 12
   linearSpeed: 0.5
   angularSpeed: 1
+  enableMecanumStrafe: 0
+  lateralSpeed: 0.3
+  wheelTrack: 0.13
+  wheelRadius: 0.045
+  wheelbase: 0.2
+  linearDeadband: 0.01
+  angularDeadband: 0.025
   armJoints:
   - {fileID: 813676549}
   - {fileID: 1550955061}
@@ -12812,7 +12821,7 @@ MonoBehaviour:
   - {fileID: 599963468}
   armRoot: {fileID: 1970766650}
   angleMultiplier: 1
-  invertJoint: 000000000000y
+  invertJoint: 000000000000
   jointOffset:
   - 0
   - 0
@@ -12836,7 +12845,7 @@ MonoBehaviour:
   jointStep: 5
   angleCommandSpeed: 30
   gripperOpenStatus: 1
-  showDebugLogs: 1
+  showDebugLogs: 0
   showRuntimeInformation: 1
 --- !u!1001 &486490229
 PrefabInstance:
@@ -13948,9 +13957,6 @@ MonoBehaviour:
   applyWheelFriction: 1
   wheelFriction: 2
   ground: {fileID: 0}
-  turnAssist: 1
-  turnAssistStrength: 12
-  invertTurnAssist: 0
   flipForward: 0
   invertLeft: 0
   invertRight: 0
@@ -14002,7 +14008,7 @@ MonoBehaviour:
   - {fileID: 0}
   armRoot: {fileID: 0}
   angleMultiplier: 1
-  invertJoint: 000000000000y
+  invertJoint: 000000000000
   jointOffset:
   - 0
   - 0
@@ -15850,11 +15856,11 @@ RectTransform:
   m_Children: []
   m_Father: {fileID: 1737936451}
   m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
-  m_AnchorMin: {x: 0.5, y: 0.5}
-  m_AnchorMax: {x: 0.5, y: 0.5}
-  m_AnchoredPosition: {x: -600, y: -300}
-  m_SizeDelta: {x: 150, y: 150}
-  m_Pivot: {x: 0.5, y: 0.5}
+  m_AnchorMin: {x: 1, y: 1}
+  m_AnchorMax: {x: 1, y: 1}
+  m_AnchoredPosition: {x: -16, y: -16}
+  m_SizeDelta: {x: 320, y: 240}
+  m_Pivot: {x: 1, y: 1}
 --- !u!114 &556538688
 MonoBehaviour:
   m_ObjectHideFlags: 0
@@ -15869,7 +15875,7 @@ MonoBehaviour:
   m_EditorClassIdentifier: UnityEngine.UI::UnityEngine.UI.RawImage
   m_Material: {fileID: 0}
   m_Color: {r: 1, g: 1, b: 1, a: 1}
-  m_RaycastTarget: 1
+  m_RaycastTarget: 0
   m_RaycastPadding: {x: 0, y: 0, z: 0, w: 0}
   m_Maskable: 1
   m_OnCullStateChanged:
@@ -17562,6 +17568,7 @@ Transform:
   - {fileID: 1218812723}
   - {fileID: 635056275}
   - {fileID: 517215502}
+  - {fileID: 264901540}
   m_Father: {fileID: 1204820343}
   m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
 --- !u!114 &599209389
@@ -24533,8 +24540,10 @@ MonoBehaviour:
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::LimoCameraSubscriber
   imageTopic: /camera/color/image_raw
+  compressed: 0
   displayScreen: {fileID: 556538688}
   flipVertical: 1
+  frameTimeout: 2
 --- !u!1 &676057625
 GameObject:
   m_ObjectHideFlags: 0
@@ -26770,7 +26779,7 @@ GameObject:
   m_Icon: {fileID: 0}
   m_NavMeshLayer: 0
   m_StaticEditorFlags: 0
-  m_IsActive: 0
+  m_IsActive: 1
 --- !u!4 &842246598
 Transform:
   m_ObjectHideFlags: 0
@@ -26784,7 +26793,6 @@ Transform:
   m_LocalScale: {x: 1, y: 1, z: 1}
   m_ConstrainProportionsScale: 0
   m_Children:
-  - {fileID: 1737936451}
   - {fileID: 671262921}
   m_Father: {fileID: 1949460964}
   m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
@@ -34542,7 +34550,7 @@ MonoBehaviour:
   m_EditorHideFlags: 0
   m_Script: {fileID: 11500000, guid: fe85f84d2bafdf347984afe77404759a, type: 3}
   m_Name: 
-  m_EditorClassIdentifier: Assembly-CSharp::RosTestPublisher
+  m_EditorClassIdentifier: Assembly-CSharp::RosLimoBidirectional
   cmdVelTopic: /cmd_vel
   odomTopic: /odom
   getCoordsService: /get_coords
@@ -34572,7 +34580,7 @@ MonoBehaviour:
   - {fileID: 0}
   armRoot: {fileID: 0}
   angleMultiplier: 1
-  invertJoint: 000000000000y
+  invertJoint: 000000000000
   jointOffset:
   - 0
   - 0
@@ -38708,8 +38716,11 @@ MonoBehaviour:
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::LimoLidarVisualizer
   scanTopic: /scan
+  scanTimeout: 2
   lidarOffset: {x: 0, y: 0.2, z: 0.2}
   lidarRotation: {x: 0, y: 0, z: 0}
+  pointMaterial: {fileID: 2100000, guid: 327a8299845160a4292a64fe24cc7ec9, type: 2}
+  distanceScale: 1
   pointSize: 0.035
   minRange: 0.1
   maxRange: 8
@@ -45716,11 +45727,11 @@ RectTransform:
   m_GameObject: {fileID: 1737936450}
   m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
   m_LocalPosition: {x: 0, y: 0, z: 0}
-  m_LocalScale: {x: 0, y: 0, z: 0}
+  m_LocalScale: {x: 1, y: 1, z: 1}
   m_ConstrainProportionsScale: 0
   m_Children:
   - {fileID: 556538687}
-  m_Father: {fileID: 842246598}
+  m_Father: {fileID: 0}
   m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
   m_AnchorMin: {x: 0, y: 0}
   m_AnchorMax: {x: 0, y: 0}
@@ -52367,7 +52378,6 @@ Transform:
   m_Children:
   - {fileID: 1565554251}
   - {fileID: 1204820343}
-  - {fileID: 264901540}
   - {fileID: 842246598}
   m_Father: {fileID: 0}
   m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
@@ -52401,9 +52411,6 @@ MonoBehaviour:
   applyWheelFriction: 1
   wheelFriction: 1.5
   ground: {fileID: 0}
-  turnAssist: 1
-  turnAssistStrength: 12
-  invertTurnAssist: 0
   flipForward: 0
   invertLeft: 0
   invertRight: 0
@@ -52455,7 +52462,7 @@ MonoBehaviour:
   - {fileID: 0}
   armRoot: {fileID: 0}
   angleMultiplier: 1
-  invertJoint: 000000000000y
+  invertJoint: 000000000000
   jointOffset:
   - 0
   - 0
@@ -52829,7 +52836,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 1143e0bbd171f66458db3c33b25962e6, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::FollowCamera
-  target: {fileID: 533898488}
+  target: {fileID: 599209388}
   offset: {x: 0, y: 1, z: -1.8}
   smooth: 5
 --- !u!114 &1980049813
@@ -61076,4 +61083,5 @@ SceneRoots:
   - {fileID: 611967877}
   - {fileID: 1949460964}
   - {fileID: 482665473}
+  - {fileID: 1737936451}
   - {fileID: 237726577}
